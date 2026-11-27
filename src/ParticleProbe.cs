@@ -238,9 +238,14 @@ static partial class Program
     static bool ReadProbeWord(IntPtr process, uint address, byte[] word, out uint value)
     {
         UIntPtr read;
-        bool ok = ReadProcessMemory(process, (IntPtr)address, word, (UIntPtr)4, out read) && read.ToUInt32() == 4;
+        bool ok = ReadProcessMemory(process, Ra3Address(address), word, (UIntPtr)4, out read) && read.ToUInt32() == 4;
         value = ok ? BitConverter.ToUInt32(word, 0) : 0;
         return ok;
+    }
+
+    static IntPtr Ra3Address(uint address)
+    {
+        return IntPtr.Size == 4 ? new IntPtr(unchecked((int)address)) : new IntPtr((long)address);
     }
 
     static uint ProbeWin32(string name)

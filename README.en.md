@@ -1,0 +1,56 @@
+# RA3-ChronoTick
+
+[简体中文](README.md)
+
+RA3-ChronoTick improves simulation throughput in **Command & Conquer: Red Alert 3 1.12** on Windows. It does not unlock rendering FPS or change the simulation tick length.
+
+## Compat and Turbo
+
+- **Compat is the default.** With no `RA3Turbo.mode` file, v0.2 uses the v0.1 stock-compatible path: Multi-gap predicts occupancy-list pointer strides and verifies them against the real links; Active Positive Memo reuses confirmed hits within a guarded dispatch and invalidates them on grid writes or lifecycle changes.
+- **Turbo is opt-in.** Before launching the game, create `RA3Turbo.mode` beside the DLLs with the exact contents `turbo-pair`. This enables TurboBatch and the compact Pair store. TurboBatch freezes inputs and distributes read-only queries across workers; Pair uses a single compact store for dispatch and cleanup. The default is 4 workers; `RA3Turbo.workers` accepts 1 through 8.
+- **Switch before starting the game.** Exit the game, remove `RA3Turbo.mode`, and relaunch to return to Compat. Do not mix Turbo with stock or Compat peers, saves, or replays. Public multiplayer services and anti-cheat compatibility are unverified.
+
+## Supported Executables
+
+These SHA-256 values refer to `Data/RA3_1.12.game`, not the launcher:
+
+| Build | SHA-256 | Mode |
+| --- | --- | --- |
+| Steam 1.12 stock | `DC54C54AA40D48BF2605CD5616F01E19FB1B3859B9DBE03DFA6DC28E6921E4B0` | Compat |
+| Steam 1.12 LAA, flag only | `1CC9A1D6D5455FD2566B187EAA18E97D66C8E96A83DFEBBB90E122EC05B6F78D` | Compat / Turbo |
+| Steam 1.12 LAA, PE checksum updated | `29AA6B66FC298188FA42DF7218A1DEA7E181A946A54D0D8841000906F9F4D98E` | Compat / Turbo |
+| EA 1.12 without LAA | No original sample; derived values below | Unverified and not accepted |
+| EA 1.12 4 GB (LAA), exact sample | `419334D833C26AD2C19AA31EE3B5FE21DA7CFE1025BD682898E7582C406EEBC6` | Compat / Turbo |
+| Trainer-compatible 1.12, LAA | `BBB20686222678209DD16F11FBD8F2025072FE3F2D851EECEFD83639C5AEC0FD` | Compat / Turbo |
+
+Turbo requires a supported Large Address Aware (LAA, also called the 4 GB patch) executable. The tested EA sample already has LAA set. ChronoTick does not change the flag or modify the executable on disk. Unknown hashes and unexpected hook bytes bypass optimization.
+
+Clearing LAA in the EA sample while retaining its PE checksum gives `6235BE7BC08AC3C3DD53C139BCBEDA32907CD178BB707177EC8D188613E90A88`. Recomputing the PE checksum after clearing LAA gives `3A6D154E39A0E8A9E70A156E2EFC556CD8250B56E8B7DDA180CBBE13EC9B2806`. The sample's stored checksum does not match its recomputed checksum; neither derivative is a verified stock EA hash or accepted by the loader.
+
+## Measured Results and Validation
+
+| Scope | Result |
+| --- | --- |
+| Trainer-compatible Turbo, 4 workers | Same-process A/B on one high-pressure GenEvo save: 8.908 TPS with TurboBatch alone, 10.750 TPS with TurboBatch + Pair (+20.68%). |
+| Trainer-compatible Turbo LAN | One full same-host match with 4 vs. 8 workers completed without `Out of Sync`. Both peers exercised Batch and Pair. This is not cross-machine or per-tick state, RNG, and event validation. |
+| Steam LAA and the exact EA LAA sample | Both launched and entered a single-player skirmish; logs confirmed Pair took over. Steam/EA Turbo LAN, cross-version LAN, and high-load TPS are unverified. |
+
+The mouse pointer was missing in an isolated windowed test. It did not prevent the skirmish from running. Normal launch paths have not been checked for this issue.
+
+## Install, Disable, and Build
+
+1. Exit RA3. Place `d3d9.dll` and `CnCFpsUnlocker.dll` beside your own `Data/RA3_1.12.game`. Back up any existing same-name files first. Do not stack Direct3D proxies. Tacitus is not bundled or required; running both is unverified.
+2. Launch RA3 1.12. `RA3Optimization.log` reports the selected profile and startup status. Leave `RA3Turbo.mode` absent for Compat.
+3. To disable the patch, create an empty `RA3Optimization.kill` beside the DLLs. Compat falls back to stock; Turbo aborts the current match if Pair has taken over. To uninstall, exit the game, remove the two DLLs and their logs/settings, and restore any files you backed up.
+
+Build on Windows with the Visual Studio x86 C++ tools, Windows SDK and .NET Framework compiler:
+
+```powershell
+.\build-release.ps1 -Turbo
+```
+
+The two runtime DLLs are built under `dist/v0.2/bin`. No game binaries or local dual-instance tools are included.
+
+## License and Credits
+
+GPL v3. The TPS optimizations were developed independently. The Direct3D 9 proxy, managed bootstrap and patching helpers are based on **SAGE Unlocked** by TheeHorse, with upstream credits to isma3iloiso, CNCStuff and apitrace. This project is not affiliated with Electronic Arts.

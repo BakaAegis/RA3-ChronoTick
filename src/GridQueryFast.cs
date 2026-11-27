@@ -45,6 +45,11 @@ static partial class Program
     const int GridMemoStateBytes = GridMemoQualifiedScopes + 4;
     const int GridMemoActiveHits = GridMemoStateBytes, GridMemoActiveVerified = GridMemoActiveHits + 4;
     const int GridMemoActiveBytes = GridMemoActiveVerified + 4, GridMemoActiveCanaryMask = 63;
+    const int GridExactMode = 0, GridExactFuse = 4, GridExactScope = 8, GridExactToken = 12,
+        GridExactHead = 16, GridExactStage = 20, GridExactStamp = 24, GridExactBuilds = 28,
+        GridExactHits = 32, GridExactMisses = 36, GridExactCanaries = 40, GridExactRejects = 44,
+        GridExactSamples = 48, GridExactTable = 64, GridExactCapacity = 2048,
+        GridExactBytes = GridExactTable + GridExactCapacity * 8, GridExactCanaryMask = 63;
     const byte GridMemoForeign = 1, GridMemoPathUnknown = 2, GridMemoCanaryMismatch = 4;
     const uint GridMemoPathGlobal = 0xCE3E30, GridMemoPathVtable = 0xC18E20;
     const uint GridMemoPolygonCaller = 0x693216;
@@ -916,7 +921,8 @@ static partial class Program
     static byte[] BuildGridStrideTrial(uint code, uint control, uint stock, uint hit, uint miss, uint exit,
         bool prefetch = false, uint scope = 0, bool gap = false, int repeatOffset = 0, bool guardedShadow = false,
         bool qualifiedMemo = false, bool activeMemo = false, uint activeCaller = GridMemoPolygonCaller,
-        uint releaseArm = 0)
+        uint releaseArm = 0, uint exact = 0, uint exactCode = 0, uint profile = 0, uint profileCode = 0,
+        Action<string, uint, uint> profileRange = null)
     {
         uint normalWalk = prefetch || gap ? 0x80u : 0x40u, earlyWalk = normalWalk + 0x80;
         uint prefetchWalk = earlyWalk + 0x80;
@@ -968,13 +974,14 @@ static partial class Program
             BuildGridStrideWalk(code + prefetchWalk, miss, exit, true, GridStridePrefetchDistance)
                 .CopyTo(result, prefetchWalk);
         if (gap)
-            BuildGridStrideWalk(code + gapWalk, miss, exit, true, gap: true).CopyTo(result, gapWalk);
+            BuildGridStrideWalk(code + gapWalk, miss, exit, true, gap: true, profile: profile,
+                profileCode: profileCode, profileRange: profileRange).CopyTo(result, gapWalk);
         if (scope != 0)
         {
             uint counts = scope + (uint)repeatOffset, walk = code + repeatWalk, record = code + repeatRecord;
             if (activeMemo)
                 BuildGridActiveMemo(code + repeatGate, scope, counts, code + gapWalk, miss, exit,
-                    activeCaller).CopyTo(result, repeatGate);
+                    activeCaller, exact, exactCode, profile, profileCode, profileRange).CopyTo(result, repeatGate);
             else
             {
                 BuildGridRepeatGate(code + repeatGate, scope, counts, code + (gap ? gapWalk : earlyWalk),
@@ -1076,8 +1083,29 @@ static partial class Program
         a.J(0x75, fail);
     }
 
+    const int GridProfileThunkSize = 0x100;
+    const int GridProfileMemo = 0, GridProfileFill = 1, GridProfileCanary = 2, GridProfileOther = 3;
+
+    static void EmitGridProfile(Asm a, uint code, uint state, uint thunks, int path,
+        Action<string, uint, uint> range, uint mask = 65535)
+    {
+        if (state == 0) return;
+        uint first = code + (uint)a.B.Count;
+        a.E(0x9C, 0x83, 0x3D); a.D(state); a.E(1);
+        string skip = "profileSkip" + path;
+        a.J(0x75, skip);
+        a.E(0xFF, 0x05); a.D(state + 4);
+        a.E(0xF7, 0x05); a.D(state + 4); a.D(mask);
+        a.J(0x75, skip);
+        a.Rel(0xE8, thunks + (uint)(path * GridProfileThunkSize));
+        a.L(skip);
+        a.E(0x9D);
+        if (range != null) range("observer", first, code + (uint)a.B.Count);
+    }
+
     static byte[] BuildGridActiveMemo(uint code, uint scope, uint counts, uint normal, uint miss, uint exit,
-        uint caller)
+        uint caller, uint exact = 0, uint exactCode = 0, uint profile = 0, uint profileCode = 0,
+        Action<string, uint, uint> profileRange = null)
     {
         var a = new Asm(code);
         a.E(0x83, 0x3D); a.D(counts + GridMemoPhase); a.E(1);
@@ -1109,6 +1137,7 @@ static partial class Program
         a.E(0x5B, 0x8B, 0x54, 0x24, 0x5C);
         a.E(0x83, 0x3D); a.D(counts + GridRepeatArmed); a.E(1);
         a.J(0x75, "normal");
+        EmitGridProfile(a, code, profile, profileCode, GridProfileMemo, profileRange);
         a.E(0xC6, 0x42, 8, 1);
         a.E(0xFF, 0x05); a.D(counts + GridMemoActiveHits);
         a.Rel(0xE9, exit);
@@ -1120,8 +1149,22 @@ static partial class Program
         a.Rel(0xE9, normal);
 
         a.L("fill");
+        EmitGridProfile(a, code, profile, profileCode, GridProfileFill, profileRange);
         a.E(0x50);
+        if (exact != 0)
+        {
+            a.E(0xF6, 0x05); a.D(exact + GridExactMode); a.E(1);
+            a.J(0x74, "fillWalk");
+            a.Rel(0xE8, exactCode);
+            a.E(0x83, 0xFA, 1);
+            a.J(0x74, "fillHit");
+            a.E(0x83, 0xFA, 2);
+            a.J(0x74, "fillMiss");
+            a.L("fillWalk");
+        }
+        uint fillStart = code + (uint)a.B.Count;
         EmitGridGapWalk(a, GridStrideGapSteps, GridStrideMaxGap, "fillHit", "fillMiss");
+        if (profileRange != null) profileRange("walk-fill", fillStart, code + (uint)a.B.Count);
         a.L("fillMiss");
         a.E(0x58, 0x5B);
         a.J(0xEB, "miss");
@@ -1135,7 +1178,10 @@ static partial class Program
 
         a.L("canary");
         a.E(0x5B);
+        EmitGridProfile(a, code, profile, profileCode, GridProfileCanary, profileRange);
+        uint canaryStart = code + (uint)a.B.Count;
         EmitGridGapWalk(a, GridStrideGapSteps, GridStrideMaxGap, "canaryHit", "canaryMiss", tag: "canary");
+        if (profileRange != null) profileRange("walk-canary", canaryStart, code + (uint)a.B.Count);
         a.L("canaryHit");
         a.E(0xFF, 0x05); a.D(counts + GridMemoActiveVerified);
         a.L("hit");
@@ -1147,7 +1193,161 @@ static partial class Program
         a.L("miss");
         a.E(0x31, 0xC0, 0x8B, 0x54, 0x24, 0x5C);
         a.Rel(0xE9, miss);
-        return a.Done(0x380);
+        byte[] bytes = a.Done(0x380);
+        if (profileRange != null) profileRange("memo-program", code, code + (uint)bytes.Length);
+        return bytes;
+    }
+
+    // EAX=head, ECX=id; all registers except EDX are preserved. EDX=0/1/2:
+    // incumbent traversal, first-chain hit, or continue searching the remaining cells.
+    static byte[] BuildGridExactIndex(uint code, uint index, uint scope, uint memo, uint reader)
+    {
+        var a = new Asm(code);
+        Action<int> load = off => { a.E(0xA1); a.D(index + (uint)off); };
+        Action<int> save = off => { a.E(0xA3); a.D(index + (uint)off); };
+        Action<int> inc = off => { a.E(0xFF, 0x05); a.D(index + (uint)off); };
+        Action<int, uint> put = (off, value) => { a.E(0xC7, 0x05); a.D(index + (uint)off); a.D(value); };
+        Action<int, byte> cmp = (off, value) => { a.E(0x83, 0x3D); a.D(index + (uint)off); a.E(value); };
+        Action slot = () => {
+            // Use an inline copy for build and probe; both share the same stamped open addressing.
+            a.E(0x69, 0xF9); a.D(0x9E3779B1);
+            a.E(0xC1, 0xEF, 21, 0xC1, 0xE7, 3, 0xBA); a.D(64);
+        };
+        // Locals: 12-byte node, bytes read, saved Win32 LastError; then PUSHAD.
+        a.E(0x60, 0x83, 0xEC, 20, 0x31, 0xDB);
+        cmp(GridExactFuse, 0);
+        a.J(0x75, "ret");
+        a.E(0x8B, 0x2D); a.D(index + GridExactMode);
+        a.E(0xF7, 0xC5); a.D(1);
+        a.J(0x74, "ret");
+        a.E(0x8B, 0x74, 0x24, 48, 0xA1); a.D(scope + 16);
+        a.E(0x39, 0x05); a.D(index + GridExactScope);
+        a.J(0x75, "resetScope");
+        a.E(0x39, 0x2D); a.D(index + GridExactToken);
+        a.J(0x74, "checkHead");
+        a.L("resetScope");
+        save(GridExactScope);
+        a.E(0x89, 0x2D); a.D(index + GridExactToken);
+        put(GridExactStage, 0);
+        a.E(0x89, 0x35); a.D(index + GridExactHead);
+        a.L("checkHead");
+        a.E(0x39, 0x35); a.D(index + GridExactHead);
+        a.J(0x74, "checkStage");
+        cmp(GridExactStage, 5);
+        a.J(0x73, "ret");
+        a.E(0x89, 0x35); a.D(index + GridExactHead);
+        put(GridExactStage, 0);
+        a.L("checkStage");
+        load(GridExactStage);
+        a.E(0x83, 0xF8, 5);
+        a.J(0x74, "probe");
+        a.J(0x77, "ret");
+        a.E(0x83, 0xF8, 4);
+        a.J(0x74, "build");
+        inc(GridExactStage);
+        a.J(0xEB, "ret");
+        a.L("build");
+        put(GridExactStage, 6); // At most one attempted build within a dispatch and mode.
+        inc(GridExactStamp);
+        a.J(0x74, "stampWrap");
+        a.E(0x64, 0xA1); a.D(0x34);
+        a.E(0x89, 0x44, 0x24, 16);
+        a.L("node");
+        EmitMemoGuard(a, scope, memo, "buildReject");
+        a.E(0x81, 0xFB); a.D(1024);
+        a.J(0x73, "buildReject");
+        // Reading the complete suffix can go beyond the incumbent's first match.
+        // A checked copy avoids introducing an unchecked speculative dereference.
+        a.E(0x8D, 0x44, 0x24, 12, 0x50, 0x6A, 12, 0x8D, 0x44, 0x24, 8,
+            0x50, 0x56, 0x6A, 0xFF, 0xB8); a.D(reader);
+        a.E(0xFF, 0xD0, 0x85, 0xC0);
+        a.J(0x74, "readFail");
+        a.E(0x83, 0x7C, 0x24, 12, 12);
+        a.J(0x75, "readFail");
+        a.E(0x8B, 0x4C, 0x24, 8);
+        slot();
+        load(GridExactStamp);
+        a.L("insertSlot");
+        a.E(0x39, 0x87); a.D(index + GridExactTable + 4);
+        a.J(0x75, "insert");
+        a.E(0x39, 0x8F); a.D(index + GridExactTable);
+        a.J(0x74, "next");
+        a.E(0x83, 0xC7, 8, 0x81, 0xE7); a.D((GridExactCapacity - 1) * 8);
+        a.E(0x4A);
+        a.J(0x75, "insertSlot");
+        a.J(0xEB, "buildReject");
+        a.L("insert");
+        a.E(0x89, 0x8F); a.D(index + GridExactTable);
+        a.E(0x89, 0x87); a.D(index + GridExactTable + 4);
+        a.L("next");
+        a.E(0x43, 0x8B, 0x34, 0x24, 0x85, 0xF6);
+        a.J(0x75, "node");
+        EmitMemoGuard(a, scope, memo, "buildReject");
+        a.E(0x8B, 0x44, 0x24, 16, 0x64, 0xA3); a.D(0x34);
+        put(GridExactStage, 5);
+        inc(GridExactBuilds);
+        a.L("probe");
+        a.E(0x8B, 0x4C, 0x24, 44);
+        slot();
+        load(GridExactStamp);
+        a.L("probeSlot");
+        a.E(0x39, 0x87); a.D(index + GridExactTable + 4);
+        a.J(0x75, "miss");
+        a.E(0x39, 0x8F); a.D(index + GridExactTable);
+        a.J(0x74, "hit");
+        a.E(0x83, 0xC7, 8, 0x81, 0xE7); a.D((GridExactCapacity - 1) * 8);
+        a.E(0x4A);
+        a.J(0x75, "probeSlot");
+        a.J(0xEB, "reject");
+        a.L("miss");
+        a.E(0xBB); a.D(2);
+        a.J(0xEB, "sample");
+        a.L("hit");
+        a.E(0xBB); a.D(1);
+        a.L("sample");
+        inc(GridExactSamples);
+        a.E(0xF6, 0x05); a.D(index + GridExactSamples); a.E(GridExactCanaryMask);
+        a.J(0x75, "commit");
+        a.E(0x8B, 0x44, 0x24, 48);
+        EmitGridGapWalk(a, GridStrideGapSteps, GridStrideMaxGap, "verifyHit", "verifyMiss");
+        a.L("verifyHit");
+        a.E(0x83, 0xFB, 1);
+        a.J(0x75, "mismatch");
+        a.J(0xEB, "verified");
+        a.L("verifyMiss");
+        a.E(0x83, 0xFB, 2);
+        a.J(0x75, "mismatch");
+        a.L("verified");
+        inc(GridExactCanaries);
+        a.L("commit");
+        EmitMemoGuard(a, scope, memo, "reject");
+        a.E(0x83, 0x3D); a.D(memo + GridRepeatArmed); a.E(1);
+        a.J(0x75, "reject");
+        a.E(0x39, 0x2D); a.D(index + GridExactMode);
+        a.J(0x75, "reject");
+        a.E(0x83, 0xFB, 1);
+        a.J(0x75, "countMiss");
+        inc(GridExactHits);
+        a.J(0xEB, "ret");
+        a.L("countMiss");
+        inc(GridExactMisses);
+        a.J(0xEB, "ret");
+        a.L("mismatch");
+        put(GridExactFuse, 1);
+        a.J(0xEB, "reject");
+        a.L("stampWrap");
+        put(GridExactFuse, 2);
+        a.J(0xEB, "reject");
+        a.L("readFail");
+        put(GridExactFuse, 3);
+        a.L("buildReject");
+        a.E(0x8B, 0x44, 0x24, 16, 0x64, 0xA3); a.D(0x34);
+        a.L("reject");
+        inc(GridExactRejects);
+        a.E(0x31, 0xDB);
+        a.L("ret");
+        a.E(0x89, 0x5C, 0x24, 40, 0x83, 0xC4, 20, 0x61, 0xC3);
+        return a.Done(0x800);
     }
 
     static byte[] BuildGridRepeatGate(uint code, uint scope, uint counts, uint normal, uint trace, int sampleMask,
@@ -1246,11 +1446,15 @@ static partial class Program
     }
 
     static byte[] BuildGridStrideWalk(uint code, uint miss, uint found, bool early, int prefetch = 0,
-        uint recorder = 0, bool gap = false)
+        uint recorder = 0, bool gap = false, uint profile = 0, uint profileCode = 0,
+        Action<string, uint, uint> profileRange = null)
     {
         var a = new Asm(code);
+        EmitGridProfile(a, code, profile, profileCode, GridProfileOther, profileRange);
+        uint walkStart = code + (uint)a.B.Count;
         if (gap) EmitGridGapWalk(a, GridStrideGapSteps, GridStrideMaxGap, "hit", "miss", recorder != 0);
         else EmitStrideWalk(a, 2, "hit", "miss", prefetch, recorder != 0);
+        if (profileRange != null) profileRange("walk-other", walkStart, code + (uint)a.B.Count);
         a.L("miss");
         if (recorder != 0)
         {

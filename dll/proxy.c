@@ -6,6 +6,9 @@
  */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#ifdef RA3_TURBO_COPY
+#include <string.h>
+#endif
 #ifdef RA3_V01_RELEASE
 #include "release_pe.h"
 #endif
@@ -34,6 +37,25 @@ EXPORTS(PTR)
     { __asm__("jmp *_real_" #name); }
 #endif
 EXPORTS(STUB)
+
+#ifdef RA3_TURBO_COPY
+__pragma(comment(linker, "/EXPORT:Ra3CopySnapshot=_Ra3CopySnapshot@12"))
+int WINAPI Ra3CopySnapshot(void *destination, const void *source, DWORD length)
+{
+    if (!destination || (UINT_PTR)source < 0x10000 || !length ||
+        length > 0x458 || (UINT_PTR)source > (UINT_PTR)-1 - (length - 1))
+        return 0;
+    __try {
+        memcpy(destination, source, length);
+        return 1;
+    } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ||
+                GetExceptionCode() == EXCEPTION_IN_PAGE_ERROR ||
+                GetExceptionCode() == EXCEPTION_GUARD_PAGE ?
+                EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+        return 0;
+    }
+}
+#endif
 
 static HMODULE real_dll;
 static WCHAR dll_dir[MAX_PATH];

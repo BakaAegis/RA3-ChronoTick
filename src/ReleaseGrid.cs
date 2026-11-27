@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -49,8 +50,10 @@ static partial class Program
     // Keep initialized behind a nested type; legacy builds initialize their trial tables separately.
     static class ReleaseProfiles
     {
+        public const string EaLaaHash = "419334D833C26AD2C19AA31EE3B5FE21DA7CFE1025BD682898E7582C406EEBC6";
+
         public static readonly ReleaseGridProfile Trainer = new ReleaseGridProfile("trainer-compatible 1.12",
-            "BBB20686222678209DD16F11FBD8F2025072FE3F2D851EECEFD83639C5AEC0FD",
+            "BBB20686222678209DD16F11FBD8F2025072FE3F2D851EECEFD83639C5AEC0FD " + TrainerNoLaaHash,
             0x4D398D, GridQueryEntry, GridQueryLayerGetter, GridMemoPolygonCaller, GridMemoPathGlobal,
             GridMemoPathVtable, 0x6B0930, 0x6B4B70,
             GridMemoWitnessSites.Where(s => s.Address != 0x403601 && s.Address != 0x628D7F).ToArray(),
@@ -59,7 +62,11 @@ static partial class Program
 
         public static readonly ReleaseGridProfile Steam = new ReleaseGridProfile("Steam 1.12",
             SteamReplayImageHash + " 1CC9A1D6D5455FD2566B187EAA18E97D66C8E96A83DFEBBB90E122EC05B6F78D"
-            + " 29AA6B66FC298188FA42DF7218A1DEA7E181A946A54D0D8841000906F9F4D98E",
+            + " 29AA6B66FC298188FA42DF7218A1DEA7E181A946A54D0D8841000906F9F4D98E"
+#if RA3_V02_TURBO
+            + " " + EaLaaHash
+#endif
+            ,
             0x4D3CCD, 0x6CD3B0, SteamGridGetter, 0x6D1BE6, SteamGridGlobal, 0xC20138, 0x6EF2C0, 0x6F3500,
             new[] {
                 ReleaseSite(0x6E6254, "8944970C8B01", 4),
@@ -104,8 +111,27 @@ static partial class Program
     static ReleaseGridProfile SelectReleaseProfile(string hash)
     {
         if (ReleaseProfiles.Steam.Hashes.Contains(hash)) return ReleaseProfiles.Steam;
+#if RA3_TURBO_LAN
+        if (hash == TurboLanImageHash) return ReleaseProfiles.Trainer;
+#endif
         return ReleaseProfiles.Trainer.Hashes.Contains(hash) ? ReleaseProfiles.Trainer : null;
     }
+
+#if RA3_TURBO_LAN
+    const string TurboLanImageHash = "FE4723E235DB63CC7021C3743C793C8569716B000E0465A69B9E12162C9811B3";
+#endif
+
+#if RA3_V02_TURBO
+    static bool IsTurboBatchImage(string hash)
+    {
+#if RA3_TURBO_LAN
+        if (hash == TurboLanImageHash) return true;
+#endif
+        return hash == ReleaseProfiles.Trainer.Hashes[0] ||
+            hash == ReleaseProfiles.Steam.Hashes[1] || hash == ReleaseProfiles.Steam.Hashes[2] ||
+            hash == ReleaseProfiles.EaLaaHash;
+    }
+#endif
 
     static byte[] ReleaseSlice(byte[] image, uint address, int length)
     {
@@ -212,6 +238,7 @@ static partial class Program
 #if RA3_V01_RELEASE
     const string ReleaseKill = "RA3Optimization.kill";
     const string ReleaseLog = "RA3Optimization.log";
+    const string ReleaseExactAB = "RA3ExactIndex.ab", ReleaseExactKill = "RA3ExactIndex.kill";
 
     static void ReleaseStatus(string dir, string message)
     {
@@ -220,11 +247,128 @@ static partial class Program
         catch (UnauthorizedAccessException) { }
     }
 
+    sealed class ReleaseExactWindow
+    {
+        const int First = 31661, Last = 31853;
+        static readonly int[] CountOffsets = { GridExactBuilds, GridExactHits, GridExactMisses,
+            GridExactCanaries, GridExactRejects };
+        readonly string dir, marker, kill;
+        readonly IntPtr index, process;
+        readonly byte[] word = new byte[4];
+        readonly long[][] anchors = { new long[Last - First + 1], new long[Last - First + 1] };
+        readonly int[] startCounts = new int[CountOffsets.Length];
+        uint instance, lastFrame;
+        int phase;
+        bool measuring;
+        public bool Pending { get; private set; }
+
+        public ReleaseExactWindow(string dir, IntPtr index, string marker, string kill)
+        {
+            this.dir = dir; this.index = index; this.marker = marker; this.kill = kill;
+            process = GetCurrentProcess();
+            Pending = true;
+            ReleaseStatus(dir, "Exact A/B: PID " + Process.GetCurrentProcess().Id +
+                "; index OFF; load the benchmark save and hold the benchmark camera.");
+        }
+
+        public void Stop(string reason)
+        {
+            Marshal.WriteInt32(index, GridExactMode, 0);
+            if (!Pending) return;
+            Pending = false;
+            ReleaseStatus(dir, "Exact A/B stopped: " + reason);
+        }
+
+        public void CheckFiles()
+        {
+            if (Pending && (!File.Exists(marker) || File.Exists(kill))) Stop("index kill switch");
+        }
+
+        public void Poll()
+        {
+            int fuse = Marshal.ReadInt32(index, GridExactFuse);
+            if (fuse != 0) { Stop("index fuse=" + fuse); return; }
+            LogicProbeSample sample;
+            if (TryReadLogicProbeSample(process, word, out sample))
+                Observe(sample);
+        }
+
+        public void Observe(LogicProbeSample sample)
+        {
+            if (!Pending || sample.Frame == uint.MaxValue) return;
+            if (phase == 1)
+            {
+                if (sample.Frame < First)
+                {
+                    phase = 2;
+                    Marshal.WriteInt32(index, GridExactMode, 1);
+                    ReleaseStatus(dir, "Exact A/B: reload detected; index ON; hold the same camera.");
+                }
+                return;
+            }
+            if (!measuring)
+            {
+                if (sample.Frame < First) return;
+                if (sample.Frame != First) { Stop("missed first benchmark frame"); return; }
+                instance = sample.Instance;
+                lastFrame = First;
+                measuring = true;
+                anchors[phase / 2][0] = sample.Qpc;
+                for (int i = 0; i < startCounts.Length; i++)
+                    startCounts[i] = Marshal.ReadInt32(index, CountOffsets[i]);
+                return;
+            }
+            if (sample.Instance != instance || sample.Frame < lastFrame || sample.Frame > lastFrame + 1)
+            {
+                Stop("non-contiguous logic frames within a measured window");
+                return;
+            }
+            if (sample.Frame == lastFrame) return;
+            lastFrame = sample.Frame;
+            var times = anchors[phase / 2];
+            times[sample.Frame - First] = sample.Qpc;
+            if (sample.Frame != Last) return;
+            measuring = false;
+            double tps = Rate(times, 0, Last - First);
+            int[] counts = CountOffsets.Select((off, i) =>
+                unchecked(Marshal.ReadInt32(index, off) - startCounts[i])).ToArray();
+            ReleaseStatus(dir, string.Format(CultureInfo.InvariantCulture,
+                "Exact {0}: frames={1}-{2}; tps={3:F6}; builds={4}; hits={5}; first_chain_misses={6}; canaries={7}; rejects={8}.",
+                phase == 0 ? "OFF" : "ON", First, Last, tps, counts[0], counts[1], counts[2], counts[3], counts[4]));
+            if (phase == 0)
+            {
+                phase = 1;
+                ReleaseStatus(dir, "Exact A/B: OFF complete; reload the same benchmark save in this process.");
+                return;
+            }
+            double offTps = Rate(anchors[0], 0, Last - First);
+            var slices = anchors.Select(row => Enumerable.Range(0, 6)
+                .Select(i => Rate(row, i * 32, (i + 1) * 32)).ToArray()).ToArray();
+            double spread = slices.Max(row => row.Max() - row.Min());
+            ReleaseStatus(dir, string.Format(CultureInfo.InvariantCulture,
+                "Exact A/B complete: delta={0:+0.000000;-0.000000;0.000000} TPS; within-phase spread={1:F6} TPS; coverage={2}; index OFF.",
+                tps - offTps, spread, (counts[1] > 0 || counts[2] > 0) && counts[3] > 0 ? "exercised" : "insufficient"));
+            Marshal.WriteInt32(index, GridExactMode, 0);
+            Pending = false;
+        }
+
+        static double Rate(long[] qpc, int first, int last)
+        {
+            return (last - first) * (double)Stopwatch.Frequency / (qpc[last] - qpc[first]);
+        }
+    }
+
     static int RunReleaseGrid(string dir, ProcessModule executable)
     {
         string hash = "unavailable", kill = Path.Combine(dir, ReleaseKill);
         IntPtr state = IntPtr.Zero;
         int armOffset = 0;
+#if RA3_V02_TURBO
+        TurboTrial turbo = null;
+        CompatProfile profile = null;
+        TurboBatchPhase batch = null;
+        TurboPairArena pair = null;
+#endif
         try
         {
             byte[] file = File.ReadAllBytes(executable.FileName);
@@ -233,13 +377,19 @@ static partial class Program
             if (p == null || IntPtr.Size != 4 || executable.BaseAddress.ToInt64() != ImageBase ||
                 !string.Equals(Path.GetFileName(executable.FileName), "RA3_1.12.game", StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("Unsupported executable.");
+            string profileName = hash == ReleaseProfiles.EaLaaHash ? "EA 1.12 (Steam code layout)" : p.Name;
             if (File.Exists(kill)) throw new InvalidOperationException("Kill Switch present.");
             var originals = ValidateReleaseProfile(p, MapImage(file), (address, length) => Read(GetCurrentProcess(), address, length));
+            string exactMarker = Path.Combine(dir, ReleaseExactAB), exactKill = Path.Combine(dir, ReleaseExactKill);
+            bool exactRequested = File.Exists(exactMarker) && !File.Exists(exactKill);
+            bool exactTrial = exactRequested && p == ReleaseProfiles.Trainer;
             uint reader = ProbeWin32("ReadProcessMemory");
             if (reader == 0) throw new InvalidOperationException("Could not resolve the guarded path reader.");
             int repeat = GridRepeatOffset(p.Writers.Length);
             armOffset = 4 + repeat + GridRepeatArmed;
-            state = VirtualAlloc(IntPtr.Zero, (UIntPtr)(4 + repeat + GridMemoActiveBytes), MEM_COMMIT | MEM_RESERVE, 4);
+            int exactOffset = 4 + repeat + GridMemoActiveBytes;
+            state = VirtualAlloc(IntPtr.Zero, (UIntPtr)(exactOffset + (exactTrial ? GridExactBytes : 0)),
+                MEM_COMMIT | MEM_RESERVE, 4);
             int intervals = p.Calls.GetLength(0) - 1 + p.RootIntervals.Length;
             var slots = VirtualAlloc(IntPtr.Zero, (UIntPtr)(intervals * GridIntervalWords * 4 + 4),
                 MEM_COMMIT | MEM_RESERVE, 4);
@@ -248,27 +398,219 @@ static partial class Program
                 throw new InvalidOperationException("Could not allocate release patch memory.");
             uint va = ReleaseVa(stubs), control = ReleaseVa(state), scope = control + 4,
                 memo = scope + (uint)repeat, arm = memo + GridRepeatArmed;
-            uint path = va + 0x800;
-            Action<uint, byte[]> emit = (at, bytes) => Marshal.Copy(bytes, 0, (IntPtr)at, bytes.Length);
+            uint path = va + 0x800, exactCode = va + 0x7800;
+            uint exact = exactTrial ? control + (uint)exactOffset : 0;
+            uint profileState = 0, profileCode = 0;
+            Action<string, uint, uint> profileRange = null;
+            Action<uint, byte[]> emit = (at, bytes) => Marshal.Copy(bytes, 0, Ra3Address(at), bytes.Length);
+#if RA3_V02_TURBO
+            // Freeze the launch plan before the original entry; A/B may select its second
+            // round only at the verified teardown/initialization boundary.
+            string launchMode = "";
+            try { launchMode = File.ReadAllText(Path.Combine(dir, TurboModeFile)).Trim(); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            uint batchDispatch = p.Calls[0, 1];
+            var turboImage = p == ReleaseProfiles.Steam ? TurboImage.Steam : TurboImage.Trainer;
+            var batchLifetimes = TurboBatchPhase.Lifetimes.Select(site => new GridWriterSite(
+                turboImage.Pair(site.Address), site.StoreLength, site.Branch, site.Bytes)).ToArray();
+#if RA3_TURBO_LAN
+            bool wantsPairTrial = false;
+            bool pairLan = launchMode == "turbo-pair-lan";
+            bool freshPair = pairLan;
+#else
+            bool wantsPairTrial = launchMode == "turbo-pair-ab" && p == ReleaseProfiles.Trainer;
+            const bool pairLan = false;
+            bool freshPair = launchMode == "turbo-pair";
+#endif
+            bool wantsBatch = launchMode == "turbo-batch" || wantsPairTrial || freshPair;
+            if (wantsBatch && !exactTrial && IsTurboBatchImage(hash) &&
+                IsProcessorFeaturePresent(PfXmmi64InstructionsAvailable))
+            {
+                string setting = null, workerFile = Path.Combine(dir, "RA3Turbo.workers");
+                try
+                {
+                    if (File.Exists(workerFile)) setting = File.ReadAllText(workerFile).Trim();
+                    int workers;
+                    if (!ParseTurboBatchWorkers(setting, out workers) || (wantsPairTrial && workers != 4) ||
+                        (pairLan && workers != 4 && workers != 8))
+                        throw new InvalidDataException(wantsPairTrial ? "Pair A/B requires exactly 4 Turbo workers." :
+                            "Expected 1-8 Turbo workers.");
+                    byte[] image = MapImage(file);
+                    foreach (var region in new[] {
+                        Tuple.Create(turboImage.PolygonCaller, 5),
+                        Tuple.Create(turboImage.PolygonSetup, 0x226),
+                        Tuple.Create(turboImage.Query, GridQueryLength),
+                        Tuple.Create(turboImage.Getter, 7),
+                        Tuple.Create(turboImage.Radius, 0x65),
+                        Tuple.Create(turboImage.RadiusConstant, 4) })
+                        if (!ReleaseSlice(image, region.Item1, region.Item2)
+                            .SequenceEqual(Read(GetCurrentProcess(), region.Item1, region.Item2)))
+                            throw new InvalidDataException("Turbo batch source bytes differ.");
+                    if (CallTarget(image, turboImage.PolygonCaller) != turboImage.PolygonSetup ||
+                        p.Calls[0, 1] != turboImage.Pair(TurboBatchPhase.Dispatch))
+                        throw new InvalidDataException("Turbo caller routes differ.");
+                    foreach (var site in batchLifetimes)
+                        if (!site.Bytes.SequenceEqual(ReleaseSlice(image, site.Address, site.Bytes.Length)) ||
+                            !site.Bytes.SequenceEqual(Read(GetCurrentProcess(), site.Address, site.Bytes.Length)))
+                            throw new InvalidDataException("Turbo batch lifetime bytes differ.");
+                    batch = new TurboBatchPhase(image, va + 0x6800, scope, memo, dir, workers,
+                        message => ReleaseStatus(dir, message), emit, turboImage);
+                }
+                catch (Exception ex) { ReleaseStatus(dir, "Turbo Batch preflight: " + ex.Message); }
+            }
+            if (wantsBatch && batch == null) ReleaseStatus(dir, "Turbo Batch refused preflight; using Compat.");
+#if RA3_TURBO_LAN
+            if (batch == null) throw new InvalidOperationException("Local Turbo LAN preflight did not arm.");
+            bool measure = false;
+#else
+            bool measure = hash == ReleaseProfiles.Trainer.Hashes[0] &&
+                (launchMode == "compat-measure" || launchMode == "turbo-shadow" || batch != null);
+#endif
+            bool wantsShadow = SelectTurboShadow(launchMode, hash, exactTrial);
+            bool wantsPair = SelectTurboAB(launchMode, hash, exactTrial);
+            bool qualified = (wantsShadow || wantsPair) && !File.Exists(Path.Combine(dir, "RA3TurboObservation.kill")) &&
+                IsProcessorFeaturePresent(PfXmmi64InstructionsAvailable) &&
+                ReleaseSlice(MapImage(file), TurboQuerySite, TurboQueryBytes.Length).SequenceEqual(TurboQueryBytes) &&
+                Read(GetCurrentProcess(), TurboQuerySite, TurboQueryBytes.Length).SequenceEqual(TurboQueryBytes);
+            bool shadow = qualified && wantsShadow, paired = qualified && wantsPair;
+            uint shadowCode = va + 0x6800;
+            var pairPatches = new Dictionary<uint, byte[]>();
+            if ((wantsPairTrial || freshPair) && batch != null)
+            {
+                try
+                {
+                    if (wantsPairTrial && !originals.ContainsKey(TurboPairArena.InitializeSite))
+                        throw new InvalidDataException("Missing Pair world initialization boundary.");
+                    byte[] image = MapImage(file);
+                    var candidate = new TurboPairArena(image, dir, message => ReleaseStatus(dir, message),
+                        freshWorlds: freshPair, layout: turboImage);
+                    candidate.AddPatches(image, originals, pairPatches);
+                    pair = candidate;
+                }
+                catch (Exception ex)
+                {
+#if RA3_TURBO_LAN
+                    if (pairLan) throw new InvalidOperationException("Required LAN Pair preflight failed.", ex);
+#endif
+                    if (freshPair) batch = null;
+                    ReleaseStatus(dir, "Pair preflight refused: " + ex.Message +
+                        (freshPair ? " (using Compat)." : " (Turbo Batch only)."));
+                }
+            }
+            if (paired || shadow || measure)
+            {
+                try
+                {
+                    turbo = new TurboTrial(dir, message => ReleaseStatus(dir,
+                        batch != null && message.StartsWith("v0.2 Compat measure:", StringComparison.Ordinal)
+                            ? message.Replace("Compat measure", "Turbo Batch measure") + batch.Evidence() : message),
+                        paired, pair, batch);
+                }
+                catch (Exception ex) { ReleaseStatus(dir, "Turbo preflight refused: " + ex.GetType().Name); }
+            }
+            shadow = shadow && turbo != null;
+            paired = paired && turbo != null;
+            if (launchMode == "turbo-ab" && !paired) ReleaseStatus(dir, "Turbo A/B refused preflight; using Compat.");
+            if (SelectCompatProfile(launchMode, hash, exactTrial) &&
+                !File.Exists(Path.Combine(dir, CompatProfile.KillFile)) &&
+                IsProcessorFeaturePresent(PfXmmi64InstructionsAvailable))
+            {
+                try { profile = new CompatProfile(dir, scope, memo, message => ReleaseStatus(dir, message)); }
+                catch (Exception ex) { ReleaseStatus(dir, "CompatProfile preflight refused: " + ex.GetType().Name); }
+                if (profile != null)
+                {
+                    profileState = profile.Address;
+                    profileCode = exactCode;
+                    profileRange = profile.Range;
+                    for (int i = 0; i < 4; i++)
+                    {
+                        uint at = profileCode + (uint)(i * GridProfileThunkSize);
+                        byte[] thunk = BuildCompatProfileThunk(at, profileState, profile.ThreadId, profile.Callback, i);
+                        emit(at, thunk);
+                        profile.Range("observer", at, at + (uint)thunk.Length);
+                    }
+                    profile.Range("release-stubs", va, va + 0x8000);
+                }
+            }
+            if (launchMode == "compat-profile" && profile == null)
+                ReleaseStatus(dir, "CompatProfile unavailable; using uninstrumented Compat.");
+#endif
             emit(path, BuildMemoPathGate(path, reader, p.PathGlobal, p.PathVtable));
+            if (exactTrial) emit(exactCode, BuildGridExactIndex(exactCode, exact, scope, memo, reader));
             var patches = new Dictionary<uint, byte[]>();
             Action<uint, uint> redirect = (address, destination) =>
                 patches.Add(address, ReleaseRel(address, destination, 0xE9, originals[address].Length));
             emit(va, BuildGridStrideTrial(va, control, p.QuerySite(GridQueryStockWalk), p.QuerySite(GridQueryStockHit),
                 p.QuerySite(GridQueryNextCell), p.QuerySite(GridQueryExit), scope: scope, gap: true, repeatOffset: repeat,
-                qualifiedMemo: true, activeMemo: true, activeCaller: p.Caller, releaseArm: arm));
+                qualifiedMemo: true, activeMemo: true, activeCaller: p.Caller, releaseArm: arm,
+                exact: exact, exactCode: exactCode, profile: profileState, profileCode: profileCode,
+                profileRange: profileRange));
             redirect(p.QuerySite(GridQueryLookup), va);
+#if RA3_V02_TURBO
+            if (batch != null)
+            {
+                foreach (var patch in pairPatches)
+                    if (turbo != null || freshPair) patches.Add(patch.Key, patch.Value);
+                if (turbo == null && !freshPair) pair = null;
+                uint consumer = va + 0x6F00;
+                batchDispatch = va + 0x6E00;
+                emit(batchDispatch, BuildTurboBatchDispatch(batchDispatch, batch.Address, batch.Callback,
+                    turboImage.Pair(TurboBatchPhase.Dispatch)));
+                emit(consumer, BuildTurboBatchConsumer(consumer, batch.Address, scope, memo,
+                    turboImage.PolygonSetup, batch.ThreadId));
+                originals.Add(turboImage.PolygonCaller, ReleaseRel(turboImage.PolygonCaller,
+                    turboImage.PolygonSetup, 0xE8, 5));
+                patches.Add(turboImage.PolygonCaller, ReleaseRel(turboImage.PolygonCaller, consumer, 0xE8, 5));
+                uint invalidation = va + 0x7200;
+                foreach (var site in batchLifetimes)
+                {
+                    originals.Add(site.Address, site.Bytes);
+                    emit(invalidation, BuildTurboBatchInvalidate(invalidation, batch.Address, site));
+                    redirect(site.Address, invalidation);
+                    invalidation += 0x40;
+                }
+            }
+            if (shadow || paired)
+            {
+                originals.Add(TurboQuerySite, TurboQueryBytes);
+                emit(shadowCode, paired
+                    ? BuildTurboNativeProbe(shadowCode, turbo.Address, turbo.Tid, turbo.Callback, turbo.Native,
+                        scope, memo, GridQueryLookup, GridQueryStockHit, GridQueryNextCell)
+                    : BuildTurboQueryProbe(shadowCode, turbo.Address, turbo.Tid, turbo.Callback,
+                        scope, memo, GridQueryLookup, GridQueryNextCell));
+                redirect(TurboQuerySite, shadowCode);
+                shadowCode += paired ? 0x400u : 0x180u;
+            }
+#endif
 
             uint next = va + 0xA00;
             Action<GridWriterSite, uint, byte[]> guarded = (site, target, body) => {
-                emit(next, BuildReleaseBypass(next, arm, next + 0x60, site, target));
+                uint enabled = next + 0x60;
+#if RA3_V02_TURBO
+                if ((shadow || paired) && IsTurboWriter(site.Address))
+                {
+                    uint hook = shadowCode;
+                    emit(hook, BuildTurboWriterProbe(hook, turbo.Address, turbo.Tid, turbo.Callback, site.Address, enabled, paired));
+                    shadowCode += 0x100;
+                    enabled = hook;
+                }
+                if (pair != null && wantsPairTrial && site.Address == TurboPairArena.InitializeSite)
+                    enabled = pair.WorldBridge(enabled);
+#endif
+                emit(next, BuildReleaseBypass(next, arm, enabled, site, target));
                 emit(next + 0x60, body);
                 redirect(site.Address, next);
                 next += 0x200;
             };
             uint dispatch = p.Calls[0, 0], dispatchTarget = p.Calls[0, 1];
+#if RA3_V02_TURBO
+            uint activeDispatch = batch != null ? batchDispatch : dispatchTarget;
+#else
+            uint activeDispatch = dispatchTarget;
+#endif
             guarded(new GridWriterSite(dispatch, 0, 0, originals[dispatch]), dispatchTarget,
-                BuildGridRateScope(next + 0x60, scope + GridScopeOwner, dispatchTarget, dispatch + 5, true, memo, path));
+                BuildGridRateScope(next + 0x60, scope + GridScopeOwner, activeDispatch, dispatch + 5, true, memo, path));
             foreach (var site in p.Writers)
                 guarded(site, 0, BuildGridScopeWriterProbe(next + 0x60, scope, 0, site, memo, true));
             uint intervalBase = ReleaseVa(slots);
@@ -283,6 +625,11 @@ static partial class Program
                         memo + GridMemoWriters, intervalBase, intervalBase + 4 + (uint)(i * GridIntervalWords * 4),
                         scope, memo, true));
             }
+            if (next > exactCode) throw new InvalidOperationException("Release stubs overlap trial allocation.");
+#if RA3_V02_TURBO
+            if (next > va + 0x6800 || shadowCode > exactCode)
+                throw new InvalidOperationException("Turbo stubs overlap release allocation.");
+#endif
             uint old;
             if (!VirtualProtect(stubs, (UIntPtr)0x8000, 0x20, out old))
                 throw new InvalidOperationException("Could not make release stubs executable.");
@@ -295,40 +642,102 @@ static partial class Program
             Marshal.WriteInt32(state, 0, GridStrideGapVariant);
             Marshal.WriteInt32(state, 4 + repeat + GridMemoPhase, 1);
             Marshal.WriteInt32(state, 4 + repeat + GridMemoMainTid, unchecked((int)GetCurrentThreadId()));
+#if RA3_V02_TURBO
+            if (shadow) turbo.Arm();
+            if (pair != null && wantsPairTrial)
+                ReleaseStatus(dir, "Pair A/B ready: first load is OFF; reload after the OFF fixed window.");
+            if (pair != null && freshPair) ReleaseStatus(dir, "Turbo Batch + Pair selected for new worlds.");
+            ReleaseStatus(dir, string.Format("v0.2 pid={0}; locked={1}; authoritative=Compat; CPU/profile={2}.",
+                Process.GetCurrentProcess().Id, batch != null ? "Turbo Batch (exact positive rows)" :
+                    shadow ? "Turbo Shadow" : paired ? "Compat (A/B first world)" : "Compat", profileName));
+#endif
             Marshal.WriteInt32(state, armOffset, 1);
+#if RA3_TURBO_LAN
+            ReleaseStatus(dir, "Turbo LAN armed: pid=" + Process.GetCurrentProcess().Id + "; " + batch.LiveStatus() +
+                (pairLan ? " pair_mode=required." : ""));
+#endif
+            ReleaseExactWindow window = exactTrial
+                ? new ReleaseExactWindow(dir, IntPtr.Add(state, exactOffset), exactMarker, exactKill) : null;
+            if (exactRequested && !exactTrial) ReleaseStatus(dir, "Exact A/B unavailable: the fixed benchmark requires the trainer profile.");
+#if RA3_V02_TURBO
+            Action startBatchEvidence = batch == null ? null : (Action)batch.StartEvidence;
+#endif
             new Thread(() => {
                 string request = Path.Combine(dir, "RA3Optimization.status-request");
                 bool reported = false;
+                long statusPoll = 0;
                 try
                 {
-                    while (Marshal.ReadInt32(liveState, liveArm) != 0 && !File.Exists(kill))
+                    while (Marshal.ReadInt32(liveState, liveArm) != 0)
                     {
-                        bool requested = File.Exists(request);
-                        if (requested && !reported)
-                            ReleaseStatus(dir, string.Format("Status: pid={0}; armed={1}; scopes={2}; memo_bypasses={3}; canaries={4}; fuse={5}.",
-                                Process.GetCurrentProcess().Id, Marshal.ReadInt32(liveState, liveArm),
-                                Marshal.ReadInt32(liveState, 4 + repeat + GridMemoQualifiedScopes),
-                                Marshal.ReadInt32(liveState, 4 + repeat + GridMemoActiveHits),
-                                Marshal.ReadInt32(liveState, 4 + repeat + GridMemoActiveVerified),
-                                Marshal.ReadInt32(liveState, 4 + repeat + GridMemoFuseReasons)));
-                        reported = requested;
-                        Thread.Sleep(100);
+                        long now = Stopwatch.GetTimestamp();
+                        if (now >= statusPoll)
+                        {
+                            if (File.Exists(kill))
+                            {
+#if RA3_V02_TURBO
+                                if (pair != null && pair.Armed)
+                                {
+                                    ReleaseStatus(dir, "Pair A/B aborted: global Kill Switch after Pair took authority.");
+                                    Environment.FailFast("RA3 Turbo Pair: global Kill Switch.");
+                                }
+                                if (pair != null) pair.Cancel();
+#endif
+                                break;
+                            }
+                            bool requested = File.Exists(request);
+                            if (requested && !reported)
+                            {
+                                ReleaseStatus(dir, string.Format("Status: pid={0}; armed={1}; scopes={2}; memo_bypasses={3}; canaries={4}; fuse={5}.",
+                                    Process.GetCurrentProcess().Id, Marshal.ReadInt32(liveState, liveArm),
+                                    Marshal.ReadInt32(liveState, 4 + repeat + GridMemoQualifiedScopes),
+                                    Marshal.ReadInt32(liveState, 4 + repeat + GridMemoActiveHits),
+                                    Marshal.ReadInt32(liveState, 4 + repeat + GridMemoActiveVerified),
+                                    Marshal.ReadInt32(liveState, 4 + repeat + GridMemoFuseReasons)));
+#if RA3_TURBO_LAN
+                                ReleaseStatus(dir, "Turbo LAN status: pid=" + Process.GetCurrentProcess().Id + "; " + batch.LiveStatus() +
+                                    (pairLan ? pair.LiveStatus() : ""));
+#endif
+                            }
+                            reported = requested;
+                            if (window != null) window.CheckFiles();
+                            statusPoll = now + Stopwatch.Frequency / 10;
+                        }
+                        if (window != null && window.Pending) window.Poll();
+#if RA3_V02_TURBO
+                        if (turbo != null) turbo.Poll(shadow, startBatchEvidence);
+                        if (profile != null)
+                            profile.Poll(Marshal.ReadInt32(liveState, 4 + repeat + GridRepeatArmed));
+                        Thread.Sleep((turbo != null && turbo.Pending) || (profile != null && profile.Pending) ||
+                            (window != null && window.Pending) ? 5 : 100);
+#else
+                        Thread.Sleep(window != null && window.Pending ? 5 : 100);
+#endif
                     }
                 }
                 catch (IOException) { }
                 catch (UnauthorizedAccessException) { }
                 finally
                 {
+                    if (window != null) window.Stop("incumbent disarmed");
+#if RA3_V02_TURBO
+                    if (turbo != null) turbo.Stop("incumbent disarmed", false);
+                    if (profile != null) profile.Stop("incumbent disarmed");
+#endif
                     Marshal.WriteInt32(liveState, liveArm, 0);
                     ReleaseStatus(dir, string.Format("Stock fallback; fuse={0}; memo_bypasses={1}.",
                         Marshal.ReadInt32(liveState, 4 + repeat + GridMemoFuseReasons),
                         Marshal.ReadInt32(liveState, 4 + repeat + GridMemoActiveHits)));
                 }
             }) { IsBackground = true }.Start();
-            ReleaseStatus(dir, "Armed: Multi-gap + Active Positive Memo; " + p.Name + "; SHA-256=" + hash);
+            ReleaseStatus(dir, "Armed: Multi-gap + Active Positive Memo; " + profileName + "; SHA-256=" + hash);
         }
         catch (Exception ex)
         {
+#if RA3_V02_TURBO
+            if (turbo != null) turbo.Stop("preflight error", false);
+            if (profile != null) profile.Stop("preflight error");
+#endif
             if (state != IntPtr.Zero) Marshal.WriteInt32(state, armOffset, 0);
             ReleaseStatus(dir, "Stock fallback; SHA-256=" + hash + "; " + ex.Message);
         }

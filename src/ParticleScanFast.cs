@@ -41,13 +41,14 @@ static partial class Program
         catch (UnauthorizedAccessException) { return false; }
     }
 
-    static byte[] VerifiedPairDispatchBody(byte[] image)
+    static byte[] VerifiedPairDispatchBody(byte[] image, uint dispatch = GridPairDispatchTarget, uint constant = 0xBE91A8)
     {
-        var body = image.Skip((int)(GridPairDispatchTarget - ImageBase)).Take(PairDispatchBytes).ToArray();
+        var body = image.Skip((int)(dispatch - ImageBase)).Take(PairDispatchBytes).ToArray();
         if (body.Length != PairDispatchBytes || body[PairDispatchBytes - 1] != 0xC3 ||
             !body.Skip(PairDispatchCursor - 5).Take(17).SequenceEqual(new byte[] {
                 0x85, 0xF6, 0x8B, 0x56, 0x30, 0x89, 0x95, 0x64, 0xC0, 0, 0, 0x0F, 0x84, 0xEA, 0, 0, 0 }) ||
-            !body.Skip(PairDispatchConstant).Take(8).SequenceEqual(new byte[] { 0xF3, 0x0F, 0x10, 5, 0xA8, 0x91, 0xBE, 0 }))
+            !body.Skip(PairDispatchConstant).Take(8).SequenceEqual(
+                new byte[] { 0xF3, 0x0F, 0x10, 5 }.Concat(BitConverter.GetBytes(constant))))
             throw new InvalidOperationException("Unexpected stock dispatch cursor, branch or constant.");
         return body;
     }

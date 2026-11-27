@@ -18,6 +18,7 @@ static partial class Program
 {
     public const string Version = "1.9.6-ra3-local.2";
     const uint ImageBase = 0x400000;
+    const string TrainerNoLaaHash = "CFCE08100E5BC7DC56254A7B9E05E3EC2444EACD46C8D468B97E5C77C6C3902D";
 
     sealed class Ra3Build
     {
@@ -38,6 +39,8 @@ static partial class Program
         new Ra3Build("original-local", "29AA6B66FC298188FA42DF7218A1DEA7E181A946A54D0D8841000906F9F4D98E",
                      0x63EA21, 0x75442D, 0x779230, 0x7B700F),
         new Ra3Build("trainer-compatible", "BBB20686222678209DD16F11FBD8F2025072FE3F2D851EECEFD83639C5AEC0FD",
+                     0x5FFAD1, 0x715FDD, 0x73AC80, 0x778B4F),
+        new Ra3Build("trainer-compatible", TrainerNoLaaHash,
                      0x5FFAD1, 0x715FDD, 0x73AC80, 0x778B4F)
     };
 

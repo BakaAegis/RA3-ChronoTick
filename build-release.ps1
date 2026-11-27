@@ -2,10 +2,21 @@
 param(
     [string]$OutputDirectory = (Join-Path $PSScriptRoot 'dist/v0.1/bin'),
     [string]$VcVars32,
-    [switch]$BuildNativeCheck
+    [switch]$BuildNativeCheck,
+    [switch]$Turbo,
+    [switch]$TurboLan,
+    [switch]$TurboSnapshot
 )
 
 $ErrorActionPreference = 'Stop'
+if (($TurboLan -or $TurboSnapshot) -and !$PSBoundParameters.ContainsKey('OutputDirectory')) {
+    throw 'Turbo trial builds require an explicit local output directory.'
+}
+if ($TurboLan -and $TurboSnapshot) { throw 'Build Turbo LAN and Turbo Snapshot separately.' }
+if ($Turbo -and ($TurboLan -or $TurboSnapshot)) { throw 'Build public Turbo separately from local trials.' }
+if ($Turbo -and !$PSBoundParameters.ContainsKey('OutputDirectory')) {
+    $OutputDirectory = Join-Path $PSScriptRoot 'dist/v0.2/bin'
+}
 $output = [IO.Path]::GetFullPath($OutputDirectory)
 $null = New-Item -ItemType Directory -Path $output -Force
 if (!$VcVars32) {
@@ -20,18 +31,31 @@ if (!$VcVars32 -or !(Test-Path -LiteralPath $VcVars32 -PathType Leaf)) {
 }
 
 $csc = Join-Path $env:WINDIR 'Microsoft.NET/Framework/v4.0.30319/csc.exe'
-$sources = 'Unlocker', 'GridQueryFast', 'ParticleProbe', 'ParticleScanFast', 'ReleaseGrid' |
+$names = @('Unlocker', 'GridQueryFast', 'ParticleProbe', 'ParticleScanFast', 'ReleaseGrid')
+$managedDefines = '/define:RA3_V01_RELEASE'
+$nativeDefines = '/DRA3_V01_RELEASE'
+if ($Turbo -or $TurboLan -or $TurboSnapshot) {
+    $names += 'TurboOccupancy', 'TurboBatchProducer', 'TurboPairArena'
+    $managedDefines += ',RA3_V02_TURBO'
+    $nativeDefines += ' /DRA3_V02_TURBO'
+}
+if ($TurboLan) {
+    $managedDefines += ',RA3_TURBO_LAN'
+    $nativeDefines += ' /DRA3_TURBO_LAN'
+}
+if ($TurboSnapshot) { $nativeDefines += ' /DRA3_TURBO_COPY' }
+$sources = $names |
     ForEach-Object { Join-Path $PSScriptRoot "src/$_.cs" }
-& $csc /nologo /platform:x86 /optimize /unsafe /target:library /define:RA3_V01_RELEASE /r:System.Core.dll `
+& $csc /nologo /platform:x86 /optimize /unsafe /target:library $managedDefines /r:System.Core.dll `
     "/out:$output\CnCFpsUnlocker.dll" @sources
 if ($LASTEXITCODE -ne 0) { throw "Managed compiler exited with $LASTEXITCODE." }
 
 $native = Join-Path $PSScriptRoot 'dll'
-$command = 'call "{0}" >nul && cl.exe /nologo /W4 /WX /LD /MT /O2 /DPROXY_D3D9 /DRA3_V01_RELEASE "{1}\proxy.c" "{1}\release_pe.c" /link /OUT:"{2}\d3d9.dll" /IMPLIB:"{2}\d3d9.lib" kernel32.lib' -f `
-    $VcVars32, $native, $output
+$command = 'call "{0}" >nul && cl.exe /nologo /W4 /WX /LD /MT /O2 /DPROXY_D3D9 {3} "{1}\proxy.c" "{1}\release_pe.c" /link /OUT:"{2}\d3d9.dll" /IMPLIB:"{2}\d3d9.lib" kernel32.lib' -f `
+    $VcVars32, $native, $output, $nativeDefines
 if ($BuildNativeCheck) {
-    $command += ' && cl.exe /nologo /W4 /WX /MT /O2 "{0}\tools\release_pe_check.c" "{1}\release_pe.c" /Fe:"{2}\release_pe_check.exe" kernel32.lib' -f `
-        $PSScriptRoot, $native, $output
+    $command += ' && cl.exe /nologo /W4 /WX /MT /O2 {3} "{0}\tools\release_pe_check.c" "{1}\release_pe.c" /Fe:"{2}\release_pe_check.exe" kernel32.lib' -f `
+        $PSScriptRoot, $native, $output, $nativeDefines
     $command += ' && dumpbin.exe /nologo /exports d3d9.dll'
 }
 Push-Location -LiteralPath $output

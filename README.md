@@ -1,6 +1,16 @@
 # RA3-ChronoTick · 红色警戒 3 逻辑帧优化补丁
 
-v0.1（实验性）是针对 **《命令与征服：红色警戒 3》1.12** 的 Windows 底层性能优化补丁。
+[English](README.en.md)
+
+RA3-ChronoTick 是针对 **《命令与征服：红色警戒 3》1.12** 的 Windows 逻辑帧优化补丁。v0.2 默认沿用 v0.1 的原版兼容模式，另外提供显式开启的 Turbo。
+
+## v0.2 模式与验证
+
+- **默认 Compat**：不创建 `RA3Turbo.mode` 即使用 v0.1 原版兼容路径 `Multi-gap + Active Positive Memo`。要开启 Turbo，在启动游戏前将 DLL 旁的 `RA3Turbo.mode` 内容设为 `turbo-pair`。退出后移除文件即可在下次启动时切回 Compat；不能在对局中切换。`RA3Turbo.workers` 可选，默认 4，支持 1 至 8。
+- **Turbo 实测**：`trainer-compatible 1.12` 的同一高压 GenEvo 存档、4 workers、同进程 A/B，`TurboBatch` 为 8.908 TPS，`TurboBatch + Pair` 为 10.750 TPS（+20.68%）。同机 4 vs 8 workers 的 Pair-on LAN 打完一局无不同步，两端日志确认均执行了 Batch 和 Pair。这不是跨机器或逐 tick 的状态、RNG 和事件验证。
+- **Steam 与 EA**：Steam LAA 版与指定 EA LAA 样本均已通过离线校验，也已实际启动、进入单机遭遇战并确认 Pair 接管。两者的 Turbo 联机（包括 Steam ↔ EA）与高负载 TPS 尚未验证；10.750 TPS 不是这两版的跑分。
+- **隔离使用**：Turbo 不保证与原版或 Compat 的联机、存档、录像互通。不要用于公共联机服务。Pair 接管后触发全局熔断会中止对局，不会静默切回原版。发布包不包含游戏文件、双开工具或联机协商。
+- **已知问题**：独立窗口化启动测试中观察到鼠标指针缺失，未阻止进入或运行遭遇战。未确认常规启动是否受影响。
 
 ### 我们为什么要做这个？（背景与瓶颈）
 玩过 RA3 大后期或高压对局的玩家都知道，游戏一旦进入单位堆砌、大规模交火阶段，帧率会断崖式下跌。这通常不是显卡带不动，而是因为 RA3 的模拟逻辑高度集中在**单一主线程**上——在极重负载下，主线程每 1 个逻辑帧（Tick）要执行数十万次空间占用链表查询。由于链表节点在内存里不连续，CPU 必须“读完一个节点地址，才能知道下一个去哪”，导致大量时间卡在等待内存响应和重复遍历上，最终逻辑帧率（TPS）跌破 1 帧/秒。
@@ -10,7 +20,7 @@ v0.1（实验性）是针对 **《命令与征服：红色警戒 3》1.12** 的 
 - **不改逻辑语义**：保持原版的确定性、碰撞顺序和同步校验机制，目标是兼容原版联机。
 - **即插即用、零破坏**：不修改硬盘上的任何原版游戏文件，只通过内存补丁生效；删掉补丁文件即还原。
 
-> 注：本项目的核心 TPS 优化（`Multi-gap` 与 `Active Positive Memo`）均为独立研发；项目仅复用了 **SAGE Unlocked** 的 Direct3D 9 代理、.NET 启动引导及运行时打补丁辅助代码，并非帧率解锁器（FPS Unlocker）。
+> 注：`Multi-gap`、`Active Positive Memo`、`TurboBatch` 与紧凑 Pair 容器均为独立研发；项目仅复用了 **SAGE Unlocked** 的 Direct3D 9 代理、.NET 启动引导及运行时打补丁辅助代码，并非帧率解锁器。
 
 ---
 
@@ -46,10 +56,10 @@ v0.1（实验性）是针对 **《命令与征服：红色警戒 3》1.12** 的 
 1. **安装**：先完全退出红警 3。将压缩包内的 `d3d9.dll` 和 `CnCFpsUnlocker.dll` 解压放到你自己的 `Data/RA3_1.12.game` 同级目录（或游戏对应加载目录）下。如果原目录已有同名 DLL，请先备份；请勿与其他 DX9 代理或补丁加载器叠加使用。
 2. **运行**：正常启动 **1.12** 版本（Steam 启动器如有需要可加 `-runver 1.12` 参数）。识别到受支持的版本后，两项优化默认自动开启。运行状态与所选版本档案（或未生效原因）会记录在 `Data/RA3Optimization.log` 中；默认不会生成任何大体积 CSV 采集日志。
 3. **临时关闭与卸载**：
-   - **一键关闭优化**：在两个 DLL 旁边新建一个名为 `RA3Optimization.kill` 的空文件，即可在不退出游戏的情况下立即停用优化；该文件存在期间，后续启动也会保持停用（注意：删除该文件不会在当前已运行的游戏进程中重新激活优化）。
-   - **彻底卸载**：退出游戏，删除这两个补丁 DLL 以及生成的日志文件/标记文件，还原此前备份的同名 DLL 即可。
+   - **熔断**：在两个 DLL 旁边新建空文件 `RA3Optimization.kill`。Compat 会回到原版路径；Turbo 的 Pair 已接管时会中止本局。该文件存在时后续启动也不启用优化，删除后须重启才会生效。
+   - **彻底卸载**：退出游戏，删除这两个补丁 DLL 及其日志和标记（包括 `RA3Turbo.mode`、`RA3Turbo.workers`），还原此前备份的同名 DLL。
 
-**Tacitus（C&C:Online）**：Tacitus 通过 `Data/dsound.dll` 单独加载，也会挂接 Direct3D。本补丁通过自己的 `d3d9.dll` 加载并把 DX9 调用转发给 Windows 系统库。v0.1 不包含也不依赖 Tacitus，两者的共用兼容性未经验证。若加载目录已有其他工具提供的 `d3d9.dll`，请勿覆盖或叠加安装。
+**Tacitus（C&C:Online）**：本补丁不包含也不依赖 Tacitus，两者共用未经验证。若加载目录已有其他工具提供的 `d3d9.dll`，请勿覆盖或叠加安装。
 
 本发布包不修改硬盘上的原版文件，不包含游戏本体、安装器、任何原版文件下载链接，也不包含局域网双开工具、CD-Key 修改或网络封包拦截代码。
 
@@ -57,14 +67,19 @@ v0.1（实验性）是针对 **《命令与征服：红色警戒 3》1.12** 的 
 
 ## 支持的游戏版本
 
-补丁启动时会核对 `Data/RA3_1.12.game` 的文件哈希与内存原始字节。目前已验证支持的基准版本 SHA-256 如下：
+补丁启动时会核对 `Data/RA3_1.12.game` 的文件哈希与内存原始字节。基准文件 SHA-256 如下：
 
-| 版本档案（Profile） | SHA-256 |
-| --- | --- |
-| Steam 1.12 原版 | `DC54C54AA40D48BF2605CD5616F01E19FB1B3859B9DBE03DFA6DC28E6921E4B0` |
-| Trainer-compatible 1.12 | `BBB20686222678209DD16F11FBD8F2025072FE3F2D851EECEFD83639C5AEC0FD` |
+| 版本档案 | SHA-256 | 模式 |
+| --- | --- | --- |
+| Steam 1.12 原版 | `DC54C54AA40D48BF2605CD5616F01E19FB1B3859B9DBE03DFA6DC28E6921E4B0` | Compat |
+| Steam 1.12 LAA（仅设标志位） | `1CC9A1D6D5455FD2566B187EAA18E97D66C8E96A83DFEBBB90E122EC05B6F78D` | Compat / Turbo |
+| Steam 1.12 LAA（并重算 PE 校验和） | `29AA6B66FC298188FA42DF7218A1DEA7E181A946A54D0D8841000906F9F4D98E` | Compat / Turbo |
+| EA 1.12 未开启 LAA | 无实物样本；反推值见下 | 未验证，不在白名单 |
+| EA 1.12 4GB（LAA）指定样本 | `419334D833C26AD2C19AA31EE3B5FE21DA7CFE1025BD682898E7582C406EEBC6` | Compat / Turbo |
+| Trainer-compatible 1.12（已开启 LAA） | `BBB20686222678209DD16F11FBD8F2025072FE3F2D851EECEFD83639C5AEC0FD` | Compat / Turbo |
 
-- **4GB 内存补丁（LAA）兼容**：`trainer-compatible` 基准版已自带 LAA 标志；对于 Steam 1.12 基准版，仅修改 LAA 标志位（`1CC9A1D6D5455FD2566B187EAA18E97D66C8E96A83DFEBBB90E122EC05B6F78D`）以及同时重算 PE 校验和（`29AA6B66FC298188FA42DF7218A1DEA7E181A946A54D0D8841000906F9F4D98E`）的版本均已支持。不接受其他对可执行文件的修改。
+- **4GB 内存补丁（LAA）**：Turbo 要求匹配已校验的 LAA 版本。ChronoTick 不会为你修改标志位或改写游戏文件。EA 样本本身已开启 LAA，不用再打一次。
+- **EA 非 LAA 反推值（不是官方原件哈希）**：只清除 LAA 位、保留现有 PE 校验和，得到 `6235BE7BC08AC3C3DD53C139BCBEDA32907CD178BB707177EC8D188613E90A88`；清除后重算 PE 校验和，得到 `3A6D154E39A0E8A9E70A156E2EFC556CD8250B56E8B7DDA180CBBE13EC9B2806`。现有样本的 PE 校验和与重算值不符，无法确定打补丁前的原值。
 - **未知版本安全旁路**：加载器在写入入口跳转前会校验文件哈希与运行时启动字节。遇到不认识的版本（例如未适配的 EA App 版）时，**不会强行注入任何字节**，而是原样透传 Direct3D 让原版游戏正常运行，并在日志中记下该文件的 SHA-256。正式注入优化前，还会逐一核对核心指令、完整多边形例程及所有 Hook 点的原始机器码，任何字节不匹配都会拒绝启用补丁。
 
 ---
@@ -82,10 +97,10 @@ v0.1（实验性）是针对 **《命令与征服：红色警戒 3》1.12** 的 
 Windows 环境下需安装 Visual Studio C++ x86 构建工具及 Windows SDK。在 PowerShell 中运行：
 
 ```powershell
-.\build-release.ps1
+.\build-release.ps1 -Turbo
 ```
 
-构建脚本会使用 32 位 MSVC 编译 DX9 代理，并使用 .NET Framework 4 C# 编译器编译补丁核心，产物输出在 `dist/v0.1/bin`（运行时只需这两个 DLL）。
+构建脚本使用 32 位 MSVC 和 .NET Framework 4 C# 编译器，默认输出至 `dist/v0.2/bin`，运行时只需两份 DLL。`-Turbo` 构建 v0.2，但不会改变运行时默认的 Compat 模式。
 
 开发仓库中的 `tools/run_gate.ps1 -Fast` 和 `-Full` 用于对照本地游戏文件与基准夹具执行回归门禁；专有抓包文件、旧版构建产物及双开辅助脚本不包含在公开源码包中。
 
