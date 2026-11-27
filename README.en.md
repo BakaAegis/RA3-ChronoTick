@@ -6,9 +6,17 @@ RA3-ChronoTick improves simulation throughput in **Command & Conquer: Red Alert 
 
 ## Compat and Turbo
 
-- **Compat is the default.** With no `RA3Turbo.mode` file, v0.2 uses the v0.1 stock-compatible path: Multi-gap predicts occupancy-list pointer strides and verifies them against the real links; Active Positive Memo reuses confirmed hits within a guarded dispatch and invalidates them on grid writes or lifecycle changes.
-- **Turbo is opt-in.** Before launching the game, create `RA3Turbo.mode` beside the DLLs with the exact contents `turbo-pair`. This enables TurboBatch and the compact Pair store. TurboBatch freezes inputs and distributes read-only queries across workers; Pair uses a single compact store for dispatch and cleanup. The default is 4 workers; `RA3Turbo.workers` accepts 1 through 8.
+- **Compat is the default.** With no `RA3Turbo.mode` file, v0.2 uses the v0.1 stock-compatible path, preserving stock collision order and query results.
+- **Turbo is opt-in.** Before launching the game, create `RA3Turbo.mode` beside the DLLs with the exact contents `turbo-pair`. This enables TurboBatch and the compact Pair store.
+- **Set Turbo parallelism (optional).** Exit the game, then create a plain-text file named `RA3Turbo.workers` beside the two patch DLLs. Do not add a `.txt` extension. Write only an integer from `1` to `8`, such as `6`, not `workers=6`. The setting is read at the next launch and applies only to Turbo. A missing or empty file defaults to `4`. An invalid value selects Compat instead and is reported in `RA3Optimization.log`. The value caps batch parallelism; it does not pin threads to CPU cores.
 - **Switch before starting the game.** Exit the game, remove `RA3Turbo.mode`, and relaunch to return to Compat. Do not mix Turbo with stock or Compat peers, saves, or replays. Public multiplayer services and anti-cheat compatibility are unverified.
+
+## What Changed
+
+- **Multi-gap (Compat):** Predicts occupancy-list pointer strides and verifies them against the real links. Stops at the first hit without changing search order or miss behavior.
+- **Active Positive Memo (Compat):** Reuses confirmed hits within a guarded dispatch and invalidates them on grid writes or lifecycle changes.
+- **TurboBatch (Turbo):** Freezes inputs for one dispatch and sends read-only occupancy queries to workers. The main thread uses confirmed positive results only while live inputs and generations still match. Misses and stale results still use the stock query.
+- **Compact Pair store (Turbo):** Replaces the stock collision-pair table with a single store for creation, retirement, dispatch, and cleanup. Dispatch uses a fixed order, and endpoint indexing limits cleanup work. Once Pair takes over, the stock table is no longer maintained; a global kill aborts the match instead of silently switching back.
 
 ## Supported Executables
 
@@ -29,13 +37,22 @@ Clearing LAA in the EA sample while retaining its PE checksum gives `6235BE7BC08
 
 ## Measured Results and Validation
 
+These Windows measurements use the same high-pressure GenEvo save on `trainer-compatible 1.12`:
+
+| Comparison | Measured TPS |
+| --- | ---: |
+| Multi-gap → Multi-gap + Active Positive Memo | 4.604 → 5.094 (+10.64%) |
+| Compat → TurboBatch, 4 workers (same tick window, separate launches) | 7.834 → 9.871 (+26.0%) |
+| TurboBatch → TurboBatch + Pair, 4 workers (same-process A/B) | 8.908 → 10.750 (+20.68%) |
+
+Each row is an independent comparison. In particular, 9.871 and 8.908 are TurboBatch measurements from different runs. Do not combine them into a single stock-to-v0.2 benchmark.
+
 | Scope | Result |
 | --- | --- |
-| Trainer-compatible Turbo, 4 workers | Same-process A/B on one high-pressure GenEvo save: 8.908 TPS with TurboBatch alone, 10.750 TPS with TurboBatch + Pair (+20.68%). |
 | Trainer-compatible Turbo LAN | One full same-host match with 4 vs. 8 workers completed without `Out of Sync`. Both peers exercised Batch and Pair. This is not cross-machine or per-tick state, RNG, and event validation. |
 | Steam LAA and the exact EA LAA sample | Both launched and entered a single-player skirmish; logs confirmed Pair took over. Steam/EA Turbo LAN, cross-version LAN, and high-load TPS are unverified. |
 
-The mouse pointer was missing in an isolated windowed test. It did not prevent the skirmish from running. Normal launch paths have not been checked for this issue.
+The isolated test directory omitted the stock `Data/Cursors` assets, causing the missing mouse pointer in that setup. This was a test setup issue, not a windowed-mode defect. Keep the game's cursor assets in place for a normal installation.
 
 ## Install, Disable, and Build
 
