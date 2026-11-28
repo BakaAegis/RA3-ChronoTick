@@ -111,20 +111,20 @@ static partial class Program
     static ReleaseGridProfile SelectReleaseProfile(string hash)
     {
         if (ReleaseProfiles.Steam.Hashes.Contains(hash)) return ReleaseProfiles.Steam;
-#if RA3_TURBO_LAN
+#if RA3_TURBO_LAN || RA3_LAN_AUTO_TRIAL
         if (hash == TurboLanImageHash) return ReleaseProfiles.Trainer;
 #endif
         return ReleaseProfiles.Trainer.Hashes.Contains(hash) ? ReleaseProfiles.Trainer : null;
     }
 
-#if RA3_TURBO_LAN
+#if RA3_TURBO_LAN || RA3_LAN_AUTO_TRIAL
     const string TurboLanImageHash = "FE4723E235DB63CC7021C3743C793C8569716B000E0465A69B9E12162C9811B3";
 #endif
 
 #if RA3_V02_TURBO
     static bool IsTurboBatchImage(string hash)
     {
-#if RA3_TURBO_LAN
+#if RA3_TURBO_LAN || RA3_LAN_AUTO_TRIAL
         if (hash == TurboLanImageHash) return true;
 #endif
         return hash == ReleaseProfiles.Trainer.Hashes[0] ||
@@ -369,6 +369,9 @@ static partial class Program
         TurboBatchPhase batch = null;
         TurboPairArena pair = null;
 #endif
+#if RA3_LAN_AUTO
+        LanAutoRuntime automatic = null;
+#endif
         try
         {
             byte[] file = File.ReadAllBytes(executable.FileName);
@@ -377,6 +380,11 @@ static partial class Program
             if (p == null || IntPtr.Size != 4 || executable.BaseAddress.ToInt64() != ImageBase ||
                 !string.Equals(Path.GetFileName(executable.FileName), "RA3_1.12.game", StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("Unsupported executable.");
+#if RA3_LAN_AUTO
+            bool negotiated = File.Exists(Path.Combine(dir, LanAutoRuntime.Config));
+#else
+            const bool negotiated = false;
+#endif
             string profileName = hash == ReleaseProfiles.EaLaaHash ? "EA 1.12 (Steam code layout)" : p.Name;
             if (File.Exists(kill)) throw new InvalidOperationException("Kill Switch present.");
             var originals = ValidateReleaseProfile(p, MapImage(file), (address, length) => Read(GetCurrentProcess(), address, length));
@@ -410,6 +418,10 @@ static partial class Program
             try { launchMode = File.ReadAllText(Path.Combine(dir, TurboModeFile)).Trim(); }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
+#if RA3_V03_RELEASE
+            // The public build only accepts the documented local Turbo mode.
+            if (negotiated || launchMode != "turbo-pair") launchMode = "";
+#endif
             uint batchDispatch = p.Calls[0, 1];
             var turboImage = p == ReleaseProfiles.Steam ? TurboImage.Steam : TurboImage.Trainer;
             var batchLifetimes = TurboBatchPhase.Lifetimes.Select(site => new GridWriterSite(
@@ -423,7 +435,7 @@ static partial class Program
             const bool pairLan = false;
             bool freshPair = launchMode == "turbo-pair";
 #endif
-            bool wantsBatch = launchMode == "turbo-batch" || wantsPairTrial || freshPair;
+            bool wantsBatch = negotiated || launchMode == "turbo-batch" || wantsPairTrial || freshPair;
             if (wantsBatch && !exactTrial && IsTurboBatchImage(hash) &&
                 IsProcessorFeaturePresent(PfXmmi64InstructionsAvailable))
             {
@@ -464,7 +476,7 @@ static partial class Program
             if (batch == null) throw new InvalidOperationException("Local Turbo LAN preflight did not arm.");
             bool measure = false;
 #else
-            bool measure = hash == ReleaseProfiles.Trainer.Hashes[0] &&
+            bool measure = !negotiated && hash == ReleaseProfiles.Trainer.Hashes[0] &&
                 (launchMode == "compat-measure" || launchMode == "turbo-shadow" || batch != null);
 #endif
             bool wantsShadow = SelectTurboShadow(launchMode, hash, exactTrial);
@@ -476,7 +488,7 @@ static partial class Program
             bool shadow = qualified && wantsShadow, paired = qualified && wantsPair;
             uint shadowCode = va + 0x6800;
             var pairPatches = new Dictionary<uint, byte[]>();
-            if ((wantsPairTrial || freshPair) && batch != null)
+            if ((wantsPairTrial || freshPair || negotiated) && batch != null)
             {
                 try
                 {
@@ -493,7 +505,7 @@ static partial class Program
 #if RA3_TURBO_LAN
                     if (pairLan) throw new InvalidOperationException("Required LAN Pair preflight failed.", ex);
 #endif
-                    if (freshPair) batch = null;
+                    if (freshPair || negotiated) batch = null;
                     ReleaseStatus(dir, "Pair preflight refused: " + ex.Message +
                         (freshPair ? " (using Compat)." : " (Turbo Batch only)."));
                 }
@@ -551,14 +563,15 @@ static partial class Program
             if (batch != null)
             {
                 foreach (var patch in pairPatches)
-                    if (turbo != null || freshPair) patches.Add(patch.Key, patch.Value);
-                if (turbo == null && !freshPair) pair = null;
+                    if (turbo != null || freshPair || negotiated) patches.Add(patch.Key, patch.Value);
+                if (turbo == null && !freshPair && !negotiated) pair = null;
+                uint authority = negotiated && pair != null ? pair.AuthorityAddress : 0;
                 uint consumer = va + 0x6F00;
                 batchDispatch = va + 0x6E00;
                 emit(batchDispatch, BuildTurboBatchDispatch(batchDispatch, batch.Address, batch.Callback,
-                    turboImage.Pair(TurboBatchPhase.Dispatch)));
+                    turboImage.Pair(TurboBatchPhase.Dispatch), authority));
                 emit(consumer, BuildTurboBatchConsumer(consumer, batch.Address, scope, memo,
-                    turboImage.PolygonSetup, batch.ThreadId));
+                    turboImage.PolygonSetup, batch.ThreadId, authority: authority));
                 originals.Add(turboImage.PolygonCaller, ReleaseRel(turboImage.PolygonCaller,
                     turboImage.PolygonSetup, 0xE8, 5));
                 patches.Add(turboImage.PolygonCaller, ReleaseRel(turboImage.PolygonCaller, consumer, 0xE8, 5));
@@ -630,6 +643,10 @@ static partial class Program
             if (next > va + 0x6800 || shadowCode > exactCode)
                 throw new InvalidOperationException("Turbo stubs overlap release allocation.");
 #endif
+#if RA3_LAN_AUTO
+            if (negotiated)
+                automatic = LanAutoRuntime.AddPatches(dir, hash, MapImage(file), pair, batch, arm, originals, patches);
+#endif
             uint old;
             if (!VirtualProtect(stubs, (UIntPtr)0x8000, 0x20, out old))
                 throw new InvalidOperationException("Could not make release stubs executable.");
@@ -652,6 +669,9 @@ static partial class Program
                     shadow ? "Turbo Shadow" : paired ? "Compat (A/B first world)" : "Compat", profileName));
 #endif
             Marshal.WriteInt32(state, armOffset, 1);
+#if RA3_LAN_AUTO
+            if (automatic != null) automatic.Ready();
+#endif
 #if RA3_TURBO_LAN
             ReleaseStatus(dir, "Turbo LAN armed: pid=" + Process.GetCurrentProcess().Id + "; " + batch.LiveStatus() +
                 (pairLan ? " pair_mode=required." : ""));
@@ -697,6 +717,10 @@ static partial class Program
 #if RA3_TURBO_LAN
                                 ReleaseStatus(dir, "Turbo LAN status: pid=" + Process.GetCurrentProcess().Id + "; " + batch.LiveStatus() +
                                     (pairLan ? pair.LiveStatus() : ""));
+#endif
+#if RA3_LAN_AUTO
+                                if (automatic != null && batch != null && pair != null)
+                                    ReleaseStatus(dir, "LAN auto status: pid=" + Process.GetCurrentProcess().Id + "; " + batch.LiveStatus() + pair.LiveStatus());
 #endif
                             }
                             reported = requested;

@@ -53,6 +53,7 @@ static partial class Program
         int sweeps, cleanups, births, removals, peak, live;
         public Action<bool> OnWorld;
         public bool Armed { get { return armed; } }
+        public uint AuthorityAddress { get { return active; } }
 
         public TurboPairArena(byte[] image, string dir, Action<string> log,
             Func<uint> manager = null, uint constant = 0, uint[] fixtureExits = null,
@@ -141,6 +142,28 @@ static partial class Program
 
         public void Request() { Put(active + 4, 1); }
         public void Cancel() { Put(active + 4, 0); }
+        public bool CanLockExistingWorld()
+        {
+            return !freshWorlds && !armed && !Requested && GetCurrentThreadId() == owner &&
+                !File.Exists(kill) && EmptyStockTable(findManager());
+        }
+
+        public bool LockExistingWorld()
+        {
+            if (freshWorlds || armed || Requested || GetCurrentThreadId() != owner || File.Exists(kill)) return false;
+            uint manager = findManager();
+            if (!EmptyStockTable(manager)) return false;
+            Arm(manager);
+            return true;
+        }
+
+        void Arm(uint manager)
+        {
+            current = manager;
+            Put(active, 1);
+            armed = true;
+        }
+
         bool Requested { get { return ReadWord(active + 4) == 1; } }
         public uint EntryAddress(int kind) { return stub + (uint)(kind * 0x100); }
         public byte[] RedirectAt(int kind, uint at)
@@ -367,12 +390,7 @@ static partial class Program
                     bool ok = !armed && (managerAtInit == constructed || managerAtInit == previousCleared) &&
                         !File.Exists(kill) && EmptyStockTable(managerAtInit);
                     Cancel();
-                    if (ok)
-                    {
-                        current = managerAtInit;
-                        Put(active, 1);
-                        armed = true;
-                    }
+                    if (ok) Arm(managerAtInit);
                     previousCleared = constructed = 0;
                     if (OnWorld != null) OnWorld(ok);
                     return 0;
@@ -384,9 +402,7 @@ static partial class Program
                     {
                         // The pinned constructor initializes the new table immediately after this bridge.
                         if (File.Exists(kill)) throw new InvalidOperationException("Pair kill switch requested before world initialization.");
-                        current = self;
-                        Put(active, 1);
-                        armed = true;
+                        Arm(self);
                         log("Turbo Pair: locked at fresh manager construction.");
                     }
                     else if (Requested && previousCleared != 0) constructed = self;

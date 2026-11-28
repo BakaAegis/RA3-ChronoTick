@@ -31,6 +31,10 @@
 *.arm
 *.kill
 *.status-request
+RA3LanAuto.config
+RA3LanAuto.drop-committed
+RA3Turbo.mode
+RA3Turbo.workers
 __pycache__/
 /dist/
 /*-trial-build/

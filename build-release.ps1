@@ -5,15 +5,26 @@ param(
     [switch]$BuildNativeCheck,
     [switch]$Turbo,
     [switch]$TurboLan,
-    [switch]$TurboSnapshot
+    [switch]$TurboSnapshot,
+    [switch]$LanHold,
+    [switch]$LanAuto,
+    [switch]$V03
 )
 
 $ErrorActionPreference = 'Stop'
-if (($TurboLan -or $TurboSnapshot) -and !$PSBoundParameters.ContainsKey('OutputDirectory')) {
+if (($TurboLan -or $TurboSnapshot -or $LanHold -or $LanAuto) -and !$PSBoundParameters.ContainsKey('OutputDirectory')) {
     throw 'Turbo trial builds require an explicit local output directory.'
 }
 if ($TurboLan -and $TurboSnapshot) { throw 'Build Turbo LAN and Turbo Snapshot separately.' }
 if ($Turbo -and ($TurboLan -or $TurboSnapshot)) { throw 'Build public Turbo separately from local trials.' }
+if ($LanHold -and ($Turbo -or $TurboLan -or $TurboSnapshot)) { throw 'Build LAN Hold separately.' }
+if ($LanAuto -and ($Turbo -or $TurboLan -or $TurboSnapshot -or $LanHold)) { throw 'Build LAN Auto separately.' }
+if ($V03 -and ($Turbo -or $TurboLan -or $TurboSnapshot -or $LanHold -or $LanAuto)) {
+    throw 'Build v0.3 separately from legacy and local trial builds.'
+}
+if ($V03 -and !$PSBoundParameters.ContainsKey('OutputDirectory')) {
+    $OutputDirectory = Join-Path $PSScriptRoot 'dist/v0.3/bin'
+}
 if ($Turbo -and !$PSBoundParameters.ContainsKey('OutputDirectory')) {
     $OutputDirectory = Join-Path $PSScriptRoot 'dist/v0.2/bin'
 }
@@ -34,7 +45,7 @@ $csc = Join-Path $env:WINDIR 'Microsoft.NET/Framework/v4.0.30319/csc.exe'
 $names = @('Unlocker', 'GridQueryFast', 'ParticleProbe', 'ParticleScanFast', 'ReleaseGrid')
 $managedDefines = '/define:RA3_V01_RELEASE'
 $nativeDefines = '/DRA3_V01_RELEASE'
-if ($Turbo -or $TurboLan -or $TurboSnapshot) {
+if ($Turbo -or $TurboLan -or $TurboSnapshot -or $LanAuto -or $V03) {
     $names += 'TurboOccupancy', 'TurboBatchProducer', 'TurboPairArena'
     $managedDefines += ',RA3_V02_TURBO'
     $nativeDefines += ' /DRA3_V02_TURBO'
@@ -44,6 +55,21 @@ if ($TurboLan) {
     $nativeDefines += ' /DRA3_TURBO_LAN'
 }
 if ($TurboSnapshot) { $nativeDefines += ' /DRA3_TURBO_COPY' }
+if ($LanHold) {
+    $names += 'LanStartHold'
+    $managedDefines += ',RA3_LAN_HOLD'
+    $nativeDefines += ' /DRA3_LAN_HOLD'
+}
+if ($LanAuto -or $V03) {
+    $names += 'LanStartHold', 'LanNativeAdmission', 'LanControl', 'LanNativeRoom', 'LanAutoRuntime'
+    $managedDefines += ',RA3_LAN_AUTO'
+    $nativeDefines += ' /DRA3_LAN_AUTO'
+}
+if ($LanAuto) {
+    $managedDefines += ',RA3_LAN_AUTO_TRIAL'
+    $nativeDefines += ' /DRA3_LAN_AUTO_TRIAL'
+}
+if ($V03) { $managedDefines += ',RA3_V03_RELEASE' }
 $sources = $names |
     ForEach-Object { Join-Path $PSScriptRoot "src/$_.cs" }
 & $csc /nologo /platform:x86 /optimize /unsafe /target:library $managedDefines /r:System.Core.dll `

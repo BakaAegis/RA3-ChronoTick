@@ -2,15 +2,27 @@
 
 [English](README.en.md)
 
-RA3-ChronoTick 是针对 **《命令与征服：红色警戒 3》1.12** 的 Windows 逻辑帧优化补丁。v0.2 默认沿用 v0.1 的原版兼容模式，另外提供显式开启的 Turbo。
+RA3-ChronoTick 是针对 **《命令与征服：红色警戒 3》1.12** 的 Windows 逻辑帧优化补丁。v0.3 默认沿用 v0.1 的原版兼容模式，另外提供显式开启的单机 Turbo 和可选的 LAN 自动模式协商。
 
-## v0.2 模式与验证
+## v0.3 模式与验证
 
-- **默认 Compat**：不创建 `RA3Turbo.mode` 即使用 v0.1 原版兼容路径 `Multi-gap + Active Positive Memo`。要开启 Turbo，在启动游戏前将 DLL 旁的 `RA3Turbo.mode` 内容设为 `turbo-pair`。退出后移除文件即可在下次启动时切回 Compat；不能在对局中切换。
+- **默认 Compat**：不配置模式或 LAN 即走 v0.1 原版兼容路径 `Multi-gap + Active Positive Memo`。单机可在启动前将 DLL 旁的 `RA3Turbo.mode` 内容设为 `turbo-pair`。退出后移除文件，下次启动即回 Compat；不能在对局中切换。不要把此单机开关用作联机开关。
 - **设置 Turbo 并行度（可选）**：退出游戏，在两份补丁 DLL 旁创建纯文本文件 `RA3Turbo.workers`（不要加 `.txt`）。文件中只写一个 `1` 到 `8` 的整数，例如 `6`，不要写 `workers=6`。下次启动时读取，仅在 Turbo 模式下生效。文件不存在或为空时默认 `4`；填错则不启用 Turbo，改用 Compat，并在 `RA3Optimization.log` 中记录原因。这个数字是批处理的并行度上限，不会绑定 CPU 核心。
-- **Turbo 联机验证**：`trainer-compatible 1.12` 同机 4 vs 8 workers 的 Pair-on LAN 打完一局无不同步，两端日志确认均执行了 Batch 和 Pair。这不是跨机器或逐 tick 的状态、RNG 和事件验证。
-- **Steam 与 EA**：Steam LAA 版与指定 EA LAA 样本均已通过离线校验，也已实际启动、进入单机遭遇战并确认 Pair 接管。两者的 Turbo 联机（包括 Steam ↔ EA）与高负载 TPS 尚未验证。
-- **隔离使用**：Turbo 不保证与原版或 Compat 的联机、存档、录像互通。不要用于公共联机服务。Pair 接管后触发全局熔断会中止，不会静默切回原版。发布包不包含游戏文件、双开工具或联机协商。
+- **Turbo 边界**：不要混用 Turbo 与原版或 Compat 的存档和录像。不要用于公共联机服务。Pair 接管后触发全局熔断会中止，不会静默切回原版。
+
+## LAN 自动协商
+
+LAN 自动协商**默认关闭**。启用后，补丁使用独立的 IPv4 UDP `38124` 控制通道，不改写原版封包。两阶段提交将名单（含观察者）、地图、资源和模拟契约绑定到本次开局。匹配的两端都确认后才会在世界初始化前锁定 `TurboBatch + Pair`；提交前遇到原版端、契约不一致或超时会走 Compat；发出 Turbo 提交后缺确认则阻止开局，不回退混开。
+
+仅在可信的双端 LAN 上使用。退出游戏，两端在 DLL 旁创建三行纯文本 `RA3LanAuto.config`：前两行分别填同一对 LAN IPv4，顺序不限；第三行填两端相同的 **32 字节随机密钥（64 个十六进制字符）**。密钥不随包提供，不要公开；可用 PowerShell 7 的 `[Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))` 本地生成。两端在游戏网络设置中各选自己的 IP。须由 1.12 游戏进程以 `-config` 使用原版英文 `RA3_english_1.12.SkuDef`，并选原版地图；有 Mod 参数、未识别的资源链或不受支持的模拟契约时不会协商 Turbo。LAN 配置存在时优先于 `RA3Turbo.mode`；删除 LAN 配置后重启即可关闭。`RA3LanAuto.log` 中的 `WORLD` 行是实际选定的模式。
+
+| 同机 LAN 验证 | 结果 |
+| --- | --- |
+| 双端补丁（trainer-compatible、4 vs 8 workers） | 相同开局 ID 自动锁定 Turbo，完整结算，无 `Out of Sync`。 |
+| 补丁端与 Steam 原版 | 补丁房主未提交 Turbo，开局记录 `WORLD Compat`；未验证混合对局完整结算。 |
+| 提交确认丢失 | 模拟丢弃确认后房主超时，两端均未进局，无混模式开局。 |
+
+三项真机验证使用隔离试验包。正式 DLL 覆盖三套下表列出的 Profile 并通过离线门禁；Steam／EA 的 v0.3 Turbo 联机、跨 Profile Turbo、跨机器和私服环境均未实测，不承诺透传或反作弊兼容。Steam LAA 与指定 EA LAA 样本已有 v0.2 单机进局证据，不等于 v0.3 联机验证。正式包不包含双开、CD-Key、模拟丢包工具或游戏文件。
 
 ### 我们为什么要做这个？（背景与瓶颈）
 RA3 大后期或高压对局，游戏一旦进入单位堆砌、大规模交火阶段，帧率会断崖式下跌。这通常不是显卡带不动，而是因为 RA3 的模拟逻辑高度集中在**单一主线程**上——在极重负载下，主线程每 1 个逻辑帧（Tick）要执行数十万次空间占用链表查询。由于链表节点在内存里不连续，CPU 必须“读完一个节点地址，才能知道下一个去哪”，导致大量时间卡在等待内存响应和重复遍历上，最终逻辑帧率（TPS）跌破 1 帧/秒。
@@ -61,10 +73,10 @@ RA3 大后期或高压对局，游戏一旦进入单位堆砌、大规模交火�
 ## 安装、开关与卸载
 
 1. **安装**：先完全退出红警 3。将压缩包内的 `d3d9.dll` 和 `CnCFpsUnlocker.dll` 解压放到你自己的 `Data/RA3_1.12.game` 同级目录（或游戏对应加载目录）下。如果原目录已有同名 DLL，请先备份；请勿与其他 DX9 代理或补丁加载器叠加使用。
-2. **运行**：正常启动 **1.12** 版本（Steam 启动器如有需要可加 `-runver 1.12` 参数）。识别到受支持的版本后，两项优化默认自动开启。运行状态与所选版本档案（或未生效原因）会记录在 `Data/RA3Optimization.log` 中；默认不会生成任何大体积 CSV 采集日志。
+2. **运行**：正常启动 **1.12** 版本（Steam 启动器如有需要可加 `-runver 1.12` 参数）。识别到受支持的版本后，两项 Compat 优化默认开启。运行状态与所选版本档案（或未生效原因）会记录在 `Data/RA3Optimization.log` 中；默认不会生成大体积 CSV 采集日志。
 3. **临时关闭与卸载**：
    - **熔断**：在两个 DLL 旁边新建空文件 `RA3Optimization.kill`。Compat 会回到原版路径；Turbo 的 Pair 已接管时会中止本局。该文件存在时后续启动也不启用优化，删除后须重启才会生效。
-   - **彻底卸载**：退出游戏，删除这两个补丁 DLL 及其日志和标记（包括 `RA3Turbo.mode`、`RA3Turbo.workers`），还原此前备份的同名 DLL。
+   - **彻底卸载**：退出游戏，删除两个补丁 DLL 及其日志和配置（包括 `RA3Turbo.mode`、`RA3Turbo.workers`、`RA3LanAuto.config`），还原此前备份的同名 DLL。
 
 本发布包不修改硬盘上的原版文件，不包含游戏本体、安装器、任何原版文件下载链接。
 
@@ -79,7 +91,9 @@ RA3 大后期或高压对局，游戏一旦进入单位堆砌、大规模交火�
 | Steam 1.12 原版 | `DC54C54AA40D48BF2605CD5616F01E19FB1B3859B9DBE03DFA6DC28E6921E4B0` | Compat |
 | Steam 1.12 LAA（仅设标志位） | `1CC9A1D6D5455FD2566B187EAA18E97D66C8E96A83DFEBBB90E122EC05B6F78D` | Compat / Turbo |
 | Steam 1.12 LAA（并重算 PE 校验和） | `29AA6B66FC298188FA42DF7218A1DEA7E181A946A54D0D8841000906F9F4D98E` | Compat / Turbo |
+| EA 1.12 未开启 LAA | 无已验证基准 | 安全旁路 |
 | EA 1.12 4GB（LAA）指定样本 | `419334D833C26AD2C19AA31EE3B5FE21DA7CFE1025BD682898E7582C406EEBC6` | Compat / Turbo |
+| Trainer-compatible 1.12（未开启 LAA） | `CFCE08100E5BC7DC56254A7B9E05E3EC2444EACD46C8D468B97E5C77C6C3902D` | Compat |
 | Trainer-compatible 1.12（已开启 LAA） | `BBB20686222678209DD16F11FBD8F2025072FE3F2D851EECEFD83639C5AEC0FD` | Compat / Turbo |
 
 - **4GB 内存补丁（LAA）**：Turbo 要求匹配已校验的 LAA 版本。ChronoTick 不会为你修改标志位或改写游戏文件。EA 样本本身已开启 LAA，不用再打一次。
@@ -100,10 +114,10 @@ RA3 大后期或高压对局，游戏一旦进入单位堆砌、大规模交火�
 Windows 环境下需安装 Visual Studio C++ x86 构建工具及 Windows SDK。在 PowerShell 中运行：
 
 ```powershell
-.\build-release.ps1 -Turbo
+.\build-release.ps1 -V03
 ```
 
-构建脚本使用 32 位 MSVC 和 .NET Framework 4 C# 编译器，默认输出至 `dist/v0.2/bin`，运行时只需两份 DLL。`-Turbo` 构建 v0.2，但不会改变运行时默认的 Compat 模式。
+构建脚本使用 32 位 MSVC 和 .NET Framework 4 C# 编译器，默认输出至 `dist/v0.3/bin`，运行时只需两份 DLL。`-V03` 不会改变默认的 Compat 模式，也不包含模拟丢包开关。
 
 开发仓库中的 `tools/run_gate.ps1 -Fast` 和 `-Full` 用于对照本地游戏文件与基准夹具执行回归门禁；专有抓包文件、旧版构建产物及双开辅助脚本不包含在公开源码包中。
 

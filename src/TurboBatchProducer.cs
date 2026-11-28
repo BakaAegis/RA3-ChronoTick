@@ -267,6 +267,7 @@ static partial class Program
         }
 
         static int Slot(uint obj) { return (int)(obj >> 4) & (TableSlots - 1); }
+        public void InvalidateWorldRows() { Marshal.WriteInt32(Ra3Address(Address), Ready, 0); }
         bool Word(uint address, out uint value)
         {
             if (direct != null)
@@ -559,7 +560,7 @@ static partial class Program
                 Volatile.Read(ref ticks) > startTicks && !manuallyStopped && !File.Exists(killFile);
         }
 
-#if RA3_TURBO_LAN
+#if RA3_TURBO_LAN || RA3_LAN_AUTO
         public string LiveStatus()
         {
             IntPtr state = Ra3Address(Address);
@@ -593,15 +594,26 @@ static partial class Program
         }
     }
 
-    static byte[] BuildTurboBatchDispatch(uint code, uint state, uint callback, uint target)
+    static byte[] BuildTurboBatchDispatch(uint code, uint state, uint callback, uint target, uint authority = 0)
     {
         var a = new Asm(code);
         a.E(0x9C);
+        if (authority != 0)
+        {
+            a.E(0x83, 0x3D); a.D(authority); a.E(1);
+            a.J(0x75, "compat");
+        }
         EmitTurboCallback(a, callback, 0, () => a.E(0x6A, 0, 0x6A, 0, 0x51));
         a.E(0x9D);
         a.Rel(0xE8, target);
         a.E(0xC7, 0x05); a.D(state + TurboBatchPhase.Ready); a.D(0);
         a.E(0xC3);
+        if (authority != 0)
+        {
+            a.L("compat");
+            a.E(0x9D);
+            a.Rel(0xE9, target);
+        }
         return a.Done(0x100);
     }
 
@@ -617,9 +629,14 @@ static partial class Program
     }
 
     static byte[] BuildTurboBatchConsumer(uint code, uint state, uint scope, uint memo, uint stock,
-        uint tid, uint sampleMask = 8191)
+        uint tid, uint sampleMask = 8191, uint authority = 0)
     {
         var a = new Asm(code);
+        if (authority != 0)
+        {
+            a.E(0x83, 0x3D); a.D(authority); a.E(1);
+            a.J(0x75, "stock");
+        }
         a.E(0x83, 0x3D); a.D(state + TurboBatchPhase.Ready); a.E(1);
         a.J(0x75, "stock");
         a.E(0x64, 0xA1); a.D(0x24);

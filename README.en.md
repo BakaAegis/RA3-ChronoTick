@@ -6,10 +6,24 @@ RA3-ChronoTick improves simulation throughput in **Command & Conquer: Red Alert 
 
 ## Compat and Turbo
 
-- **Compat is the default.** With no `RA3Turbo.mode` file, v0.2 uses the v0.1 stock-compatible path, preserving stock collision order and query results.
-- **Turbo is opt-in.** Before launching the game, create `RA3Turbo.mode` beside the DLLs with the exact contents `turbo-pair`. This enables TurboBatch and the compact Pair store.
+- **Compat is the default.** With no mode or LAN configuration, v0.3 uses the v0.1 stock-compatible path, preserving stock collision order and query results.
+- **Single-player Turbo is opt-in.** Before launching the game, create `RA3Turbo.mode` beside the DLLs with the exact contents `turbo-pair`. This enables TurboBatch and the compact Pair store. Do not use this switch for multiplayer.
 - **Set Turbo parallelism (optional).** Exit the game, then create a plain-text file named `RA3Turbo.workers` beside the two patch DLLs. Do not add a `.txt` extension. Write only an integer from `1` to `8`, such as `6`, not `workers=6`. The setting is read at the next launch and applies only to Turbo. A missing or empty file defaults to `4`. An invalid value selects Compat instead and is reported in `RA3Optimization.log`. The value caps batch parallelism; it does not pin threads to CPU cores.
-- **Switch before starting the game.** Exit the game, remove `RA3Turbo.mode`, and relaunch to return to Compat. Do not mix Turbo with stock or Compat peers, saves, or replays. Public multiplayer services and anti-cheat compatibility are unverified.
+- **Switch before starting the game.** Exit the game, remove `RA3Turbo.mode`, and relaunch to return to Compat. Do not mix Turbo with stock or Compat saves or replays.
+
+## Automatic LAN Modes
+
+LAN negotiation is off by default. When configured, it uses a separate IPv4 UDP control channel on port `38124`, without modifying native game packets. Two-phase commit binds the human roster (including observers), map, assets, and simulation contract to a single start attempt. A matching pair can lock TurboBatch + Pair before world initialization. Stock peers, mismatches, or timeouts before Commit select Compat. Missing acknowledgements after Commit block the start instead of mixing modes.
+
+Use only with two endpoints on a trusted LAN. With the game closed, create a three-line `RA3LanAuto.config` beside the DLLs on both peers: the same two LAN IPv4 addresses, one per line in either order, then the same private random 32-byte key as 64 hexadecimal characters. No key is bundled. PowerShell 7 can generate one with `[Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))`. Select each peer's own IP in the game. The 1.12 process must use `-config` with the stock English `RA3_english_1.12.SkuDef` and a stock map; Mod overrides, unsupported assets, or unmatched contracts cannot negotiate Turbo. LAN configuration overrides `RA3Turbo.mode`. Remove it and restart to disable negotiation. Check the `WORLD` line in `RA3LanAuto.log` for the selected mode.
+
+| Same-host live test | Result |
+| --- | --- |
+| Two patched trainer-compatible peers, 4 vs. 8 workers | Automatically locked Turbo on the same attempt and reached results without `Out of Sync`. |
+| Patched host plus stock Steam guest | Patched host started in Compat without committing Turbo. Full mixed-match settlement was not tested. |
+| Dropped Commit acknowledgements | Host timed out without issuing a native start; neither peer entered the match. |
+
+These live results are from the isolated pilot. The public build checks the Steam, EA and trainer-compatible native layouts offline; Steam/EA v0.3 LAN, cross-profile Turbo, cross-machine LAN and private servers are not live-verified. No relay or anti-cheat compatibility is promised. No dual-instance hooks, CD-key tools, or loss injection are included.
 
 ## What Changed
 
@@ -29,6 +43,7 @@ These SHA-256 values refer to `Data/RA3_1.12.game`, not the launcher:
 | Steam 1.12 LAA, PE checksum updated | `29AA6B66FC298188FA42DF7218A1DEA7E181A946A54D0D8841000906F9F4D98E` | Compat / Turbo |
 | EA 1.12 without LAA | No original sample; derived values below | Unverified and not accepted |
 | EA 1.12 4 GB (LAA), exact sample | `419334D833C26AD2C19AA31EE3B5FE21DA7CFE1025BD682898E7582C406EEBC6` | Compat / Turbo |
+| Trainer-compatible 1.12, no LAA | `CFCE08100E5BC7DC56254A7B9E05E3EC2444EACD46C8D468B97E5C77C6C3902D` | Compat |
 | Trainer-compatible 1.12, LAA | `BBB20686222678209DD16F11FBD8F2025072FE3F2D851EECEFD83639C5AEC0FD` | Compat / Turbo |
 
 Turbo requires a supported Large Address Aware (LAA, also called the 4 GB patch) executable. The tested EA sample already has LAA set. ChronoTick does not change the flag or modify the executable on disk. Unknown hashes and unexpected hook bytes bypass optimization.
@@ -57,16 +72,16 @@ The isolated test directory omitted the stock `Data/Cursors` assets, causing the
 ## Install, Disable, and Build
 
 1. Exit RA3. Place `d3d9.dll` and `CnCFpsUnlocker.dll` beside your own `Data/RA3_1.12.game`. Back up any existing same-name files first. Do not stack Direct3D proxies. Tacitus is not bundled or required; running both is unverified.
-2. Launch RA3 1.12. `RA3Optimization.log` reports the selected profile and startup status. Leave `RA3Turbo.mode` absent for Compat.
+2. Launch RA3 1.12. `RA3Optimization.log` reports the selected profile and startup status. With no mode or LAN configuration, the patch uses Compat. Heavy CSV diagnostics are off by default.
 3. To disable the patch, create an empty `RA3Optimization.kill` beside the DLLs. Compat falls back to stock; Turbo aborts the current match if Pair has taken over. To uninstall, exit the game, remove the two DLLs and their logs/settings, and restore any files you backed up.
 
 Build on Windows with the Visual Studio x86 C++ tools, Windows SDK and .NET Framework compiler:
 
 ```powershell
-.\build-release.ps1 -Turbo
+.\build-release.ps1 -V03
 ```
 
-The two runtime DLLs are built under `dist/v0.2/bin`. No game binaries or local dual-instance tools are included.
+The two runtime DLLs are built under `dist/v0.3/bin`. No game binaries or local dual-instance tools are included.
 
 ## License and Credits
 

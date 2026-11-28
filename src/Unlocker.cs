@@ -58,7 +58,9 @@ static partial class Program
     // called from inside the game (dll/proxy.c)
     internal static int InProcess(string dir)
     {
-#if RA3_V01_RELEASE
+#if RA3_LAN_HOLD
+        return RunLanStartHold(dir, Process.GetCurrentProcess().MainModule);
+#elif RA3_V01_RELEASE
         return RunReleaseGrid(dir, Process.GetCurrentProcess().MainModule);
 #elif STEAM_REPLAY_TRIAL
         return RunSteamReplayMultiGap(dir, Process.GetCurrentProcess().MainModule);
